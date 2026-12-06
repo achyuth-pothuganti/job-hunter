@@ -210,3 +210,9 @@ dialog::backdrop { background: rgba(10, 15, 25, .35); }
   .top { flex-wrap: wrap; }
   .filters { order: 3; flex-basis: 100%; flex-wrap: wrap; }
 }
+
+.load-error { margin: 40px auto; max-width: 560px; padding: 18px 20px; border-radius: 10px;
+  border: 1px solid var(--bad, #c0392b); display: grid; gap: 6px; }
+
+.load-error { grid-column: 1 / -1; margin: 40px auto; max-width: 560px; padding: 18px 20px;
+  border-radius: 10px; border: 1px solid #c0392b; display: grid; gap: 6px; }

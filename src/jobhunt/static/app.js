@@ -61,8 +61,19 @@ async function attempt(fn) {
 
 // --- loading -------------------------------------------------------------------------
 async function refresh() {
-  const data = await attempt(() => api("state"));
-  if (!data) return;
+  let data;
+  try {
+    data = await api("state");
+  } catch (err) {
+    // Keep the problem on screen (a toast fades) and keep retrying.
+    $("board").replaceChildren(h("div", { class: "load-error" },
+      h("b", { text: "Couldn't load your jobs." }),
+      h("div", { text: err.message }),
+      h("div", { class: "muted", text: "If you updated Job Hunter, restart the board (stop it, then run jobhunt ui). Retrying every 5 seconds…" })));
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(refresh, 5000);
+    return;
+  }
   Object.assign(state, { jobs: data.jobs, settings: data.settings, task: data.task, statuses: data.statuses });
   $("who").textContent = data.resume ? `${data.resume.name} · ${data.resume.headline || ""}` : "No resume imported yet: run jobhunt resume <file>";
   renderRules();
@@ -121,11 +132,14 @@ function renderTask() {
 
 // --- board ---------------------------------------------------------------------------
 function visibleJobs() {
-  const q = $("q").value.trim().toLowerCase();
+  // Every word must appear somewhere, in any order: "python full stack" finds "Full-Stack Python".
+  const words = $("q").value.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const flat = (s) => s.toLowerCase().replace(/[-/]/g, " ");
   return state.jobs.filter((j) => {
     if ($("f-remote").checked && !j.remote) return false;
     if ($("f-contract").checked && !j.contract) return false;
-    if (q && !`${j.title} ${j.company || ""} ${j.location || ""}`.toLowerCase().includes(q)) return false;
+    const text = flat(`${j.title} ${j.company || ""} ${j.location || ""} ${j.site || ""} #${j.id}`);
+    if (words.some((w) => !text.includes(flat(w)))) return false;
     return true;
   });
 }
@@ -179,7 +193,7 @@ function renderBoard() {
       h("div", { class: "col-head" },
         h("h2", {}, c.name, c.hint && h("span", { class: "hint", text: c.hint })),
         h("span", { class: "count", text: mine.length })),
-      h("div", { class: "cards" }, mine.length ? mine.map(cardEl) : h("div", { class: "empty", text: c.id === "review" ? "No jobs yet. Use Find jobs or + Add job." : "Drag a card here" })),
+      h("div", { class: "cards" }, mine.length ? mine.map(cardEl) : h("div", { class: "empty", text: jobs.length < state.jobs.length ? "No matches for your search or filters" : c.id === "review" ? "No jobs yet. Use Find jobs or + Add job." : "Drag a card here" })),
     );
     col.addEventListener("dragover", (e) => { e.preventDefault(); col.classList.add("over"); });
     col.addEventListener("dragleave", () => col.classList.remove("over"));
@@ -256,16 +270,16 @@ function renderDrawer(d) {
 
   // Scores
   const min = d.min_ats;
-  const req = d.apply_on === "required";
+  const onRequired = d.apply_on === "required";
   const atsVal = d.apply_score ?? 0;
   const measured = d.apply_score !== null && d.apply_score !== undefined;
   const atsBox = h("div", { class: "score" },
-    h("div", { class: "big" }, measured ? `${atsVal}%` : "–", h("small", { text: req ? " ATS, required keywords" : " ATS match" })),
+    h("div", { class: "big" }, measured ? `${atsVal}%` : "–", h("small", { text: onRequired ? " ATS, required keywords" : " ATS match" })),
     h("div", { class: "meter" },
       h("div", { style: `width:${Math.min(100, atsVal)}%` }),
       min ? h("div", { class: "mark", style: `left:${min}%`, title: `Your minimum: ${min}%` }) : null),
     h("div", { class: "sub", text: !measured ? (d.has_resume ? "Re-tailor to measure it" : "Tailor the resume to measure it") : atsVal >= min ? `Meets your ${min}% bar` : `${min - atsVal} points below your ${min}% bar` }),
-    req && d.ats !== null && h("div", { class: "sub", text: `All keywords, incl. nice-to-have: ${d.ats}%` }),
+    onRequired && d.ats !== null && h("div", { class: "sub", text: `All keywords, incl. nice-to-have: ${d.ats}%` }),
   );
   const fitBox = h("div", { class: "score" },
     h("div", { class: "big" }, d.fit ?? "–", h("small", { text: " / 100 fit" })),

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import shutil
 import socket
+import subprocess
 import threading
 from collections.abc import Iterator
 from http.server import ThreadingHTTPServer
@@ -237,3 +239,13 @@ def test_apply_on_required_only(board: Any) -> None:
     assert "70% of the job's required keywords" in err
     b.app.store.update(1, ats_required=None)  # tailored before this score existed
     assert "Re-tailor #1" in c.post("/api/jobs/1/apply", expect=409)["error"]
+
+
+def test_board_script_parses() -> None:
+    """A syntax error blanks the whole board, so check the script the way a browser would."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    script = Path(__file__).parent.parent / "src" / "jobhunt" / "static" / "app.js"
+    result = subprocess.run([node, "--check", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
