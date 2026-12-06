@@ -247,8 +247,20 @@ SYNONYMS: tuple[tuple[str, ...], ...] = (
     ("REST API", "REST", "RESTful", "RESTful API"),
     ("SQL Server", "MSSQL", "Microsoft SQL Server"),
     ("large language models", "LLM", "LLMs"),
+    ("infrastructure as code", "IaC"),
+    ("containerization", "containerized", "containerize", "containers"),
 )
+
+# One-way: a job asking for the general term is met by any of the specific tools
+# (Terraform is infrastructure as code), but not the other way round.
+IMPLIED_BY: dict[str, tuple[str, ...]] = {
+    "infrastructure as code": ("Terraform", "CloudFormation", "AWS CDK", "Pulumi", "Bicep"),
+    "containerization": ("Docker", "Podman"),
+}
 _SYN = {_norm(v): {_norm(x) for x in group} for group in SYNONYMS for v in group}
+for _general, _specific in IMPLIED_BY.items():
+    for _v in _SYN.get(_norm(_general), {_norm(_general)}):
+        _SYN[_v] = _SYN.get(_v, {_v}) | {_norm(x) for x in _specific}
 
 
 def contains_term(text: str, term: str) -> bool:

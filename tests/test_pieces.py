@@ -420,3 +420,13 @@ def test_apply_on_must_be_known(home: Path) -> None:
     (home / "config.yaml").write_text("search_terms: [x]\napply_on: some\n")
     with pytest.raises(config.ConfigError, match="apply_on"):
         config.load(home)
+
+
+def test_general_terms_met_by_specific_tools() -> None:
+    from jobhunt.resume import contains_term
+
+    assert contains_term("Provisioned AWS with Terraform", "infrastructure as code")
+    assert contains_term("Built Docker images", "Containerization")
+    assert contains_term("containerized services", "containerization")
+    assert not contains_term("Infrastructure as code reviews", "Terraform")  # not the reverse
+    assert not contains_term("Used containers", "Docker")
