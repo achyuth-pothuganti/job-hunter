@@ -17,10 +17,11 @@ from jobhunt.resume import contains_term, to_text
 
 @dataclass(slots=True)
 class ATSReport:
-    score: int
+    score: int  # all keywords: required count 75%, preferred 25%
     matched: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    required_score: int = 100  # required keywords only (what apply_on: required uses)
 
     def notes(self) -> str:
         parts = []
@@ -61,5 +62,7 @@ def check(
         coverage = 0.75 * req + 0.25 * pref
     else:
         coverage = req if req is not None else pref if pref is not None else 1.0
-    score = round(coverage * 100) - 5 * len(issues)
-    return ATSReport(max(0, min(100, score)), matched, missing, issues)
+    penalty = 5 * len(issues)
+    score = max(0, min(100, round(coverage * 100) - penalty))
+    required = max(0, min(100, round((req if req is not None else 1.0) * 100) - penalty))
+    return ATSReport(score, matched, missing, issues, required)

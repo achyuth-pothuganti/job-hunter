@@ -116,5 +116,5 @@ def test_apply_blocked_below_min_ats(
     monkeypatch.setattr(cli, "_open", lambda t, reveal=False: opened.append(t))
     monkeypatch.setattr("builtins.input", lambda _p: "y")
     assert cli.main(["apply", "1"]) == 0
-    assert "Not opening it: the resume matches 70%" in capsys.readouterr().out
+    assert "Not opening it: #1 matches 70% of the job's keywords" in capsys.readouterr().out
     assert opened == [] and app.require(1).status == "ready"

@@ -118,7 +118,12 @@ def _tailored_text(job: Job) -> str | None:
     return path.read_text() if path.exists() else None
 
 
+def apply_score(job: Job, cfg: config.Config) -> int | None:
+    return job.ats_required if cfg.apply_on == "required" else job.ats
+
+
 def card(job: Job, cfg: config.Config) -> dict[str, Any]:
+    score = apply_score(job, cfg)
     return {
         "id": job.id,
         "title": job.title,
@@ -127,6 +132,8 @@ def card(job: Job, cfg: config.Config) -> dict[str, Any]:
         "salary": job.salary,
         "fit": job.fit,
         "ats": job.ats,
+        "ats_required": job.ats_required,
+        "apply_score": score,
         "status": job.status,
         "applied": job.applied,
         "found": job.found,
@@ -134,7 +141,9 @@ def card(job: Job, cfg: config.Config) -> dict[str, Any]:
         "remote": is_remote(job),
         "contract": has_job_type(job, "contract"),
         "has_resume": bool(job.resume_path),
-        "can_apply": bool(job.resume_path) and (job.ats or 0) >= cfg.min_ats_to_apply,
+        "can_apply": bool(job.resume_path)
+        and (score or 0) >= cfg.min_ats_to_apply
+        and (score is not None or not cfg.min_ats_to_apply),
         "has_contact": bool(job.recruiter_email or job.recruiter_phone),
     }
 
@@ -178,6 +187,7 @@ def detail(job: Job, app: App) -> dict[str, Any]:
         "description": job.description,
         "search": job.search,
         "min_ats": app.cfg.min_ats_to_apply,
+        "apply_on": app.cfg.apply_on,
     }
 
 
@@ -190,6 +200,7 @@ def settings(cfg: config.Config) -> dict[str, Any]:
         "sites": cfg.sites,
         "min_fit_to_tailor": cfg.min_fit_to_tailor,
         "min_ats_to_apply": cfg.min_ats_to_apply,
+        "apply_on": cfg.apply_on,
         "config_path": str(cfg.root / "config.yaml"),
     }
 

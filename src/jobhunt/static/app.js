@@ -95,7 +95,7 @@ function renderRules() {
     h("span", { text: "Your rules:" }),
     s.remote_only && h("span", { class: "rule", text: "Remote only" }),
     s.job_type && h("span", { class: "rule", text: `${s.job_type[0].toUpperCase()}${s.job_type.slice(1)} only` }),
-    h("span", { class: "rule", text: `Apply only at ≥ ${s.min_ats_to_apply}% ATS match` }),
+    h("span", { class: "rule", text: `Apply only at ≥ ${s.min_ats_to_apply}% ATS match${s.apply_on === "required" ? " on required keywords" : ""}` }),
     h("span", { class: "rule", text: `Tailor at fit ≥ ${s.min_fit_to_tailor}` }),
     h("span", { class: "rule", title: s.search_terms.join(", "), text: `${s.search_terms.length} searches: ${s.search_terms.join(", ")}` }),
     h("span", { class: "muted", text: `Change these in ${s.config_path}` }),
@@ -131,10 +131,12 @@ function visibleJobs() {
 }
 
 function atsPill(j) {
-  if (j.ats === null || j.ats === undefined) return h("span", { class: "pill", text: "ATS –" });
+  const v = j.apply_score;
+  if (v === null || v === undefined) return h("span", { class: "pill", text: "ATS –", title: j.has_resume ? "Re-tailor to measure" : "Not tailored yet" });
   const min = state.settings ? state.settings.min_ats_to_apply : 0;
-  const cls = j.ats >= min ? "good" : j.ats >= min - 15 ? "warn" : "bad";
-  return h("span", { class: `pill ${cls}`, title: `Matches ${j.ats}% of the job's keywords; you apply at ${min}%`, text: `ATS ${j.ats}` });
+  const req = state.settings && state.settings.apply_on === "required";
+  const cls = v >= min ? "good" : v >= min - 15 ? "warn" : "bad";
+  return h("span", { class: `pill ${cls}`, title: `Matches ${v}% of the job's ${req ? "required " : ""}keywords; you apply at ${min}%`, text: `ATS ${v}${req ? " req" : ""}` });
 }
 
 function fitPill(j) {
@@ -226,7 +228,7 @@ function renderDrawer(d) {
 
   const applyBtn = h("button", {
     class: "primary", disabled: !d.can_apply || d.status === "applied",
-    title: d.can_apply ? "Open the posting and your resume; you submit" : `Needs a tailored resume with ≥ ${d.min_ats}% ATS match`,
+    title: d.can_apply ? "Open the posting and your resume; you submit" : `Needs a tailored resume with ≥ ${d.min_ats}% ATS match${d.apply_on === "required" ? " on required keywords" : ""}`,
     onclick: () => startApply(d), text: d.status === "applied" ? "Applied ✓" : "Apply…",
   });
 
@@ -254,13 +256,16 @@ function renderDrawer(d) {
 
   // Scores
   const min = d.min_ats;
-  const atsVal = d.ats ?? 0;
+  const req = d.apply_on === "required";
+  const atsVal = d.apply_score ?? 0;
+  const measured = d.apply_score !== null && d.apply_score !== undefined;
   const atsBox = h("div", { class: "score" },
-    h("div", { class: "big" }, d.ats === null ? "–" : `${d.ats}%`, h("small", { text: " ATS match" })),
+    h("div", { class: "big" }, measured ? `${atsVal}%` : "–", h("small", { text: req ? " ATS, required keywords" : " ATS match" })),
     h("div", { class: "meter" },
       h("div", { style: `width:${Math.min(100, atsVal)}%` }),
       min ? h("div", { class: "mark", style: `left:${min}%`, title: `Your minimum: ${min}%` }) : null),
-    h("div", { class: "sub", text: d.ats === null ? "Tailor the resume to measure it" : atsVal >= min ? `Meets your ${min}% bar` : `${min - atsVal} points below your ${min}% bar` }),
+    h("div", { class: "sub", text: !measured ? (d.has_resume ? "Re-tailor to measure it" : "Tailor the resume to measure it") : atsVal >= min ? `Meets your ${min}% bar` : `${min - atsVal} points below your ${min}% bar` }),
+    req && d.ats !== null && h("div", { class: "sub", text: `All keywords, incl. nice-to-have: ${d.ats}%` }),
   );
   const fitBox = h("div", { class: "score" },
     h("div", { class: "big" }, d.fit ?? "–", h("small", { text: " / 100 fit" })),

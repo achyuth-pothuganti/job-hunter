@@ -129,6 +129,7 @@ class App:
             job.id,
             resume_path=str(path),
             ats=report.score,
+            ats_required=report.required_score,
             ats_notes="; ".join(n for n in notes if n) or None,
             status="ready" if job.status in ("new", "scored", "skipped", "ready") else job.status,
         )
@@ -185,14 +186,22 @@ class App:
         self.export()
         return self.require(job_id)
 
+    def apply_score(self, job: Job) -> int | None:
+        """The ATS match your apply rule checks (apply_on: all or required)."""
+        return job.ats_required if self.cfg.apply_on == "required" else job.ats
+
     def check_can_apply(self, job: Job) -> None:
         """Your rule: no application below min_ats_to_apply (and none without a resume)."""
         need = self.cfg.min_ats_to_apply
         if need and not job.resume_path:
             raise ApplyBlocked(f"No tailored resume for #{job.id} yet: tailor it first.")
-        if (job.ats or 0) < need:
+        score = self.apply_score(job)
+        if need and score is None:
+            raise ApplyBlocked(f"Re-tailor #{job.id} to measure its required-keyword match.")
+        if (score or 0) < need:
+            which = "required keywords" if self.cfg.apply_on == "required" else "keywords"
             raise ApplyBlocked(
-                f"#{job.id} matches {job.ats or 0}% of the job's keywords; your minimum is "
+                f"#{job.id} matches {score or 0}% of the job's {which}; your minimum is "
                 f"{need}%. Add the missing skills you really have, then re-tailor."
             )
 

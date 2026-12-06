@@ -223,3 +223,17 @@ def test_post_needs_json(board: Any) -> None:
     )
     assert conn.getresponse().status == 415
     conn.close()
+
+
+def test_apply_on_required_only(board: Any) -> None:
+    b, c, _ = board
+    b.app.run()  # required: Python, Flask, PostgreSQL in; Kubernetes missing -> 75 - 5 = 70
+    b.cfg.apply_on, b.cfg.min_ats_to_apply = "required", 70
+    [card] = c.get("/api/state")["jobs"]
+    assert card["ats_required"] == 70 and card["apply_score"] == 70 and card["can_apply"]
+    assert c.post("/api/jobs/1/apply")["url"]
+    b.cfg.min_ats_to_apply = 97
+    err = c.post("/api/jobs/1/status", {"status": "applied"}, 409)["error"]
+    assert "70% of the job's required keywords" in err
+    b.app.store.update(1, ats_required=None)  # tailored before this score existed
+    assert "Re-tailor #1" in c.post("/api/jobs/1/apply", expect=409)["error"]

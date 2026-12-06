@@ -27,5 +27,6 @@ about_me: |
 # Your master resume: .docx, .pdf, .md or .txt. Import it with: jobhunt resume <file>
 min_fit_to_tailor: 70       # tailor a resume only for jobs scoring at least this (0-100)
 min_ats_to_apply: 0         # jobhunt apply refuses jobs whose ATS match is below this (0-100)
+apply_on: all               # all: every keyword counts; required: only the must-have ones
 max_tailor_per_run: 10
 model: sonnet               # Claude model for scoring and tailoring

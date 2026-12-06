@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     recruiter_phone TEXT,
     resume_path     TEXT,
     ats             INTEGER,
+    ats_required    INTEGER,
     ats_notes       TEXT,
     status          TEXT NOT NULL DEFAULT 'new',
     applied         TEXT,
@@ -67,7 +68,11 @@ CREATE INDEX IF NOT EXISTS jobs_dedupe ON jobs (dedupe_key);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status);
 """
 
-ADDED_COLUMNS = {"preferred": "TEXT NOT NULL DEFAULT '[]'", "job_type": "TEXT"}
+ADDED_COLUMNS = {
+    "preferred": "TEXT NOT NULL DEFAULT '[]'",
+    "job_type": "TEXT",
+    "ats_required": "INTEGER",
+}
 
 JSON_FIELDS = ("keywords", "preferred", "missing")
 
@@ -100,6 +105,7 @@ class Job:
     recruiter_phone: str | None = None
     resume_path: str | None = None
     ats: int | None = None
+    ats_required: int | None = None
     ats_notes: str | None = None
     status: str = "new"
     applied: str | None = None

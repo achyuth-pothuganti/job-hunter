@@ -405,3 +405,18 @@ def test_merge_keeps_original_when_a_skill_item_is_padded(master: dict[str, Any]
     t = resume.merge(master, answer)
     assert t.resume["skills"] == [{"category": "Cloud", "items": ["AWS (EC2, S3, Lambda)"]}]
     assert "kept your original: AWS (EC2, S3, Lambda)" in t.warnings[0]
+
+
+def test_required_only_score(master: dict[str, Any]) -> None:
+    master["summary"] += " " + "filler " * 300
+    report = ats.check(master, ["Python", "Flask"], ["Docker", "Kubernetes"])
+    assert report.score == 75 and report.required_score == 100
+    report = ats.check(master, ["Python", "Rust"], [])
+    assert report.required_score == 50 and report.score == 50
+    assert ats.check(master, [], ["Docker"]).required_score == 100
+
+
+def test_apply_on_must_be_known(home: Path) -> None:
+    (home / "config.yaml").write_text("search_terms: [x]\napply_on: some\n")
+    with pytest.raises(config.ConfigError, match="apply_on"):
+        config.load(home)

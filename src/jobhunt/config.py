@@ -30,6 +30,7 @@ class Config:
     about_me: str = ""
     min_fit_to_tailor: int = 70
     min_ats_to_apply: int = 0  # jobhunt apply refuses a job whose ATS match is below this
+    apply_on: str = "all"  # which ATS match min_ats_to_apply checks: "all" or "required"
     max_tailor_per_run: int = 10
     model: str = "sonnet"
     root: Path = field(default_factory=home)
@@ -92,6 +93,8 @@ def load(root: Path | None = None) -> Config:
         raise ConfigError(f"Add at least one entry under search_terms in {path}")
     cfg.about_me = (cfg.about_me or "").strip()
     cfg.job_type = (cfg.job_type or "").strip().lower().replace("-", "").replace(" ", "")
+    if cfg.apply_on not in ("all", "required"):
+        raise ConfigError("apply_on must be 'all' or 'required'")
     if cfg.job_type not in JOB_TYPES:
         raise ConfigError(
             f"job_type must be one of: {', '.join(t or '(empty)' for t in JOB_TYPES)}"

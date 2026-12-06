@@ -149,7 +149,9 @@ def _show(job: Job) -> None:
         f"  Fit {job.fit}/100: {job.reasons or ''}",
         f"  Watch out: {job.watch_out}" if job.watch_out else "",
         f"  Missing keywords: {', '.join(job.missing)}" if job.missing else "",
-        f"  ATS {job.ats}/100: {job.ats_notes or 'ok'}" if job.ats is not None else "",
+        f"  ATS {job.ats}/100 (required keywords: {job.ats_required}%): {job.ats_notes or 'ok'}"
+        if job.ats is not None
+        else "",
         f"  Recruiter: {' · '.join(contact)}" if contact else "",
         f"  Resume: {job.resume_path}" if job.resume_path else "",
         f"  Link: {job.apply_url}",
@@ -165,15 +167,11 @@ def cmd_apply(args: argparse.Namespace) -> None:
     if not job.resume_path:
         print("No tailored resume yet. Run first: jobhunt tailor", job.id)
         return
-    need = app.cfg.min_ats_to_apply
-    if (job.ats or 0) < need:
+    try:
+        app.check_can_apply(job)
+    except ApplyBlocked as exc:
         _show(job)
-        print(
-            f"\nNot opening it: the resume matches {job.ats or 0}% of this job's keywords, and "
-            f"you set {need}% as the minimum (min_ats_to_apply).\nAdd the missing keywords "
-            "you really have to your resume, then run: jobhunt tailor",
-            job.id,
-        )
+        print(f"\nNot opening it: {exc}\nThen run: jobhunt tailor {job.id}")
         return
     _show(job)
     print(
