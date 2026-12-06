@@ -1,0 +1,359 @@
+"""jobhunt: find jobs, tailor your resume, check it, track applications. You press Submit."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import subprocess
+import sys
+import textwrap
+import webbrowser
+from pathlib import Path
+
+from jobhunt import config
+from jobhunt.app import App, ApplyBlocked, RunSummary
+from jobhunt.db import STATUSES, Job
+from jobhunt.llm import ClaudeCLI, LLMError
+from jobhunt.posting import PostingError, Reader, from_text
+from jobhunt.search import has_job_type, is_remote
+
+
+def _app(_args: argparse.Namespace) -> tuple[App, ClaudeCLI]:
+    cfg = config.load()
+    llm = ClaudeCLI(model=cfg.model)
+    return App(cfg, llm), llm
+
+
+def _open(target: str, reveal: bool = False) -> None:
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-R", target] if reveal else ["open", target], check=False)
+    elif not reveal:
+        webbrowser.open(target)
+
+
+def _row(job: Job) -> str:
+    fit = f"{job.fit:>3}" if job.fit is not None else "  -"
+    ats = f"{job.ats:>3}" if job.ats is not None else "  -"
+    return (
+        f"#{job.id:<5} fit {fit}  ats {ats}  {job.status:<12} "
+        f"{(job.company or '?')[:24]:<24}  {job.title[:50]}"
+    )
+
+
+def _report(summary: RunSummary, llm: ClaudeCLI) -> None:
+    s = summary.search
+    if s is not None:
+        dropped = ", ".join(f"{n} {why}" for why, n in s.dropped.items()) or "none"
+        print(
+            f"\nFound {s.found} postings, dropped {sum(s.dropped.values())} ({dropped}), "
+            f"{summary.added} new."
+        )
+    print(f"Scored {summary.scored}. Tailored resumes: {len(summary.tailored)}.")
+    for e in summary.errors:
+        print(f"  ! {e}")
+    if llm.total_cost_usd:
+        print(f"Claude usage: ${llm.total_cost_usd:.2f}")
+
+
+# --- commands --------------------------------------------------------------------------
+
+
+def cmd_init(args: argparse.Namespace) -> None:
+    path = config.init_home()
+    print(
+        f"Settings: {path}\nEdit it (what to search for, where, what matters to you), then:\n"
+        f"  jobhunt resume <your resume .docx/.pdf>\n  jobhunt run"
+    )
+
+
+def cmd_resume(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    print("Reading your resume...")
+    warnings = app.import_resume(Path(args.file).expanduser())
+    print(f"Saved: {app.cfg.resume_json}")
+    print("Open it and check every line. Tailoring only ever uses what's in this file.")
+    for w in warnings:
+        print(f"  ! {w}")
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    app, llm = _app(args)
+    summary = app.run()
+    _report(summary, llm)
+    _print_next(app)
+
+
+def cmd_find(args: argparse.Namespace) -> None:
+    app, llm = _app(args)
+    summary = RunSummary()
+    app.find(summary)
+    app.export()
+    _report(summary, llm)
+
+
+def cmd_score(args: argparse.Namespace) -> None:
+    app, llm = _app(args)
+    summary = RunSummary()
+    app.score(summary, args.limit)
+    app.export()
+    _report(summary, llm)
+
+
+def cmd_tailor(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    job = app.require(args.id)
+    if not job.keywords:
+        print("Scoring it first...")
+        job = app.score_one(job)
+    path, report, result = app.tailor(job)
+    app.export()
+    print(f"Resume: {path}\nATS check: {report.score}/100")
+    if report.missing:
+        print(f"Keywords not in the resume: {', '.join(report.missing)}")
+    for w in [*report.issues, *result.warnings]:
+        print(f"  ! {w}")
+    if result.changes:
+        print(f"What changed: {result.changes}")
+
+
+def _print_next(app: App) -> None:
+    ready = app.store.list(["ready"])
+    if ready:
+        print("\nReady to apply (best first):")
+        for job in ready[:10]:
+            print("  " + _row(job))
+        print(f"\nNext: jobhunt apply {ready[0].id}")
+    print(f"Spreadsheet: {app.cfg.sheet_path}")
+
+
+def cmd_list(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    statuses = [args.status] if args.status else ["ready", "scored", "applied", "interviewing"]
+    jobs = app.store.list(statuses)
+    if not jobs:
+        print("Nothing here yet. Run: jobhunt run")
+    for job in jobs[: args.limit]:
+        print(_row(job))
+
+
+def cmd_show(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    _show(app.require(args.id))
+
+
+def _show(job: Job) -> None:
+    contact = [x for x in (job.recruiter_name, job.recruiter_email, job.recruiter_phone) if x]
+    lines = [
+        job.label(),
+        f"  {job.location or ''}{'  (remote)' if job.remote else ''}   {job.salary or ''}",
+        f"  Fit {job.fit}/100: {job.reasons or ''}",
+        f"  Watch out: {job.watch_out}" if job.watch_out else "",
+        f"  Missing keywords: {', '.join(job.missing)}" if job.missing else "",
+        f"  ATS {job.ats}/100: {job.ats_notes or 'ok'}" if job.ats is not None else "",
+        f"  Recruiter: {' · '.join(contact)}" if contact else "",
+        f"  Resume: {job.resume_path}" if job.resume_path else "",
+        f"  Link: {job.apply_url}",
+        f"  Status: {job.status}" + (f" (applied {job.applied})" if job.applied else ""),
+        textwrap.indent(job.notes, "  Note: ") if job.notes else "",
+    ]
+    print("\n".join(line for line in lines if line))
+
+
+def cmd_apply(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    job = app.require(args.id)
+    if not job.resume_path:
+        print("No tailored resume yet. Run first: jobhunt tailor", job.id)
+        return
+    need = app.cfg.min_ats_to_apply
+    if (job.ats or 0) < need:
+        _show(job)
+        print(
+            f"\nNot opening it: the resume matches {job.ats or 0}% of this job's keywords, and "
+            f"you set {need}% as the minimum (min_ats_to_apply).\nAdd the missing keywords "
+            "you really have to your resume, then run: jobhunt tailor",
+            job.id,
+        )
+        return
+    _show(job)
+    print(
+        "\nOpening the job page and your tailored resume. Fill in the form, attach the"
+        "\nresume, read everything once, and press Submit yourself."
+    )
+    _open(job.apply_url)
+    _open(job.resume_path, reveal=True)
+    try:
+        answer = input("\nDid you submit the application? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer in ("y", "yes"):
+        job = app.mark(job.id or args.id, "applied")
+        print(f"Marked as applied on {job.applied}. Spreadsheet updated.")
+    else:
+        print(f"Not marked. Later: jobhunt mark {job.id} applied")
+
+
+def _clipboard() -> str:
+    if sys.platform != "darwin":
+        raise PostingError("--clipboard works on macOS only; use --file instead")
+    return subprocess.run(["pbpaste"], capture_output=True, text=True, check=False).stdout
+
+
+def cmd_add(args: argparse.Namespace) -> None:
+    app, llm = _app(args)
+    pasted = ""
+    if args.clipboard:
+        pasted = _clipboard()
+    elif args.file:
+        pasted = Path(args.file).expanduser().read_text()
+    if not args.links and not pasted:
+        print("Give a job link, or copy the job description and use --clipboard.")
+        return
+
+    reader = Reader(app.ask)
+    found: list[Job] = []
+    for link in args.links:
+        try:
+            found.append(reader.from_url(link))
+        except PostingError as exc:
+            if pasted and len(args.links) == 1:
+                print(f"Couldn't read {link} ({exc}); using the text you copied instead.")
+                found.append(from_text(app.ask, pasted, link))
+                pasted = ""
+            else:
+                print(
+                    f"  ! {link}: {exc}.\n    Open it, copy the whole job description, then run:"
+                    f"\n    jobhunt add '{link}' --clipboard"
+                )
+    if pasted:
+        found.append(from_text(app.ask, pasted))
+
+    for posting in found:
+        job, new = app.add(posting)
+        print()
+        if not new:
+            print(f"Already in your list as #{job.id}:")
+        _show(job)
+        notes = []
+        if app.cfg.remote_only and not is_remote(job):
+            notes.append("it doesn't clearly say remote")
+        if app.cfg.job_type and not has_job_type(job, app.cfg.job_type):
+            notes.append(f"it doesn't look like a {app.cfg.job_type} role")
+        if notes:
+            print(f"  Heads up: {' and '.join(notes)} (your settings ask for that).")
+        if new and (job.fit or 0) >= 50:
+            print(f"  Next: close the gaps you really have, then: jobhunt tailor {job.id}")
+    if llm.total_cost_usd:
+        print(f"\nClaude usage: ${llm.total_cost_usd:.2f}")
+
+
+def cmd_mark(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    job = app.mark(args.id, args.status, args.note)
+    print(_row(job))
+
+
+def cmd_note(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    job = app.require(args.id)
+    job = app.mark(args.id, job.status, args.text)
+    print(f"Saved note on {job.label()}.")
+
+
+def cmd_ui(args: argparse.Namespace) -> None:
+    from jobhunt.web import serve
+
+    serve(port=args.port, open_browser=not args.no_open)
+
+
+def cmd_sheet(args: argparse.Namespace) -> None:
+    app, _ = _app(args)
+    path = app.export()
+    print(path)
+    if not args.no_open:
+        _open(str(path))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="jobhunt", description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("init", help="create ~/JobHunt and its settings file").set_defaults(fn=cmd_init)
+    s = sub.add_parser("resume", help="import your master resume (.docx/.pdf/.md/.txt)")
+    s.add_argument("file")
+    s.set_defaults(fn=cmd_resume)
+    sub.add_parser("run", help="find + score + tailor the best matches").set_defaults(fn=cmd_run)
+    sub.add_parser("find", help="only search for new jobs").set_defaults(fn=cmd_find)
+    s = sub.add_parser("score", help="only score new jobs")
+    s.add_argument("--limit", type=int)
+    s.set_defaults(fn=cmd_score)
+    s = sub.add_parser("tailor", help="tailor your resume for one job")
+    s.add_argument("id", type=int)
+    s.set_defaults(fn=cmd_tailor)
+    s = sub.add_parser("list", help="list jobs, best first")
+    s.add_argument("--status", choices=STATUSES)
+    s.add_argument("--limit", type=int, default=30)
+    s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("show", help="details of one job")
+    s.add_argument("id", type=int)
+    s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("apply", help="open the job and resume; you submit; then it's tracked")
+    s.add_argument("id", type=int)
+    s.set_defaults(fn=cmd_apply)
+    s = sub.add_parser(
+        "add",
+        help="add a job you found: a link (Dice, LinkedIn, careers page) or a copied description",
+    )
+    s.add_argument("links", nargs="*", metavar="link")
+    src = s.add_mutually_exclusive_group()
+    src.add_argument(
+        "--clipboard",
+        action="store_true",
+        help="use the job description you copied (for pages that can't be read)",
+    )
+    src.add_argument("--file", help="read the job description from a text file")
+    s.set_defaults(fn=cmd_add)
+    s = sub.add_parser("mark", help="set a job's status, e.g. applied, interviewing, rejected")
+    s.add_argument("id", type=int)
+    s.add_argument("status", choices=STATUSES)
+    s.add_argument("--note")
+    s.set_defaults(fn=cmd_mark)
+    s = sub.add_parser("note", help="add a note to a job")
+    s.add_argument("id", type=int)
+    s.add_argument("text")
+    s.set_defaults(fn=cmd_note)
+    s = sub.add_parser("ui", help="open the board in your browser (this Mac only)")
+    s.add_argument("--port", type=int, default=8790)
+    s.add_argument("--no-open", action="store_true", help="don't open the browser")
+    s.set_defaults(fn=cmd_ui)
+    s = sub.add_parser("sheet", help="rebuild and open the spreadsheet")
+    s.add_argument("--no-open", action="store_true")
+    s.set_defaults(fn=cmd_sheet)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    args = build_parser().parse_args(argv)
+    try:
+        args.fn(args)
+    except (
+        config.ConfigError,
+        FileNotFoundError,
+        KeyError,
+        ValueError,
+        LLMError,
+        PostingError,
+        ApplyBlocked,
+    ) as exc:
+        msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"jobhunt: {msg}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. Everything finished so far is saved.", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

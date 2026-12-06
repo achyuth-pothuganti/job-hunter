@@ -1,0 +1,110 @@
+# Job Hunter
+
+Finds jobs that match you, tailors your resume to each one **without inventing anything**,
+checks it the way an ATS would, and tracks every application in a spreadsheet.
+**You press Submit**: nothing is ever sent for you.
+
+```
+jobhunt run   →  search Indeed/LinkedIn  →  drop bad fits  →  Claude scores each job 0-100
+              →  tailors your resume for the best ones  →  ATS keyword check  →  Job Tracker.xlsx
+jobhunt apply 12  →  opens the job page + your tailored resume  →  you submit  →  marked "applied" with today's date
+```
+
+## Set up (once)
+
+```bash
+cd ~/code/job-hunter
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+jobhunt init                       # creates ~/JobHunt/config.yaml
+open -e ~/JobHunt/config.yaml      # what to search for, where, what matters to you
+jobhunt resume ~/Downloads/My-Resume.docx
+open -e ~/JobHunt/resume/resume.json   # check every line: tailoring only uses this
+```
+
+Needs Claude Code (`claude`) signed in. Scoring and tailoring cost about $0.02-0.05 per job.
+
+## The board
+
+```bash
+jobhunt ui        # opens http://127.0.0.1:8790 (this Mac only)
+```
+
+Your jobs as cards in pipeline columns: **To review → Ready → Applied → Interviewing →
+Offer** (and Closed). Drag a card to change its status. Click one for the details:
+
+- **Fit** (how well it suits your experience) and **ATS match** against your minimum
+- **Keyword chips**: green = in the tailored resume, orange = on your resume but not in this
+  tailored version (re-tailor), red = missing. **+ I have this** adds a skill you really have
+  to your master resume (shown and removable under *My resume*)
+- **Tailor / Re-tailor**, **Apply…** (opens the posting and shows your resume in Finder;
+  you submit, then confirm), recruiter contact, notes, the tailored resume and the posting
+- **+ Add job**: paste a Dice, LinkedIn or careers-page link (or the description)
+- **Find jobs**: runs the search in the background with live progress
+
+It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.
+
+## Every day (terminal)
+
+| Command | What it does |
+| --- | --- |
+| `jobhunt ui` | The board (above) |
+| `jobhunt run` | Find new jobs, score them, tailor resumes for the best (`min_fit_to_tailor`) |
+| `jobhunt add <link>` | Add a job you found on Dice, LinkedIn or a careers page. If the page can't be read, copy the description and add `--clipboard` |
+| `jobhunt list` | Best matches first |
+| `jobhunt show 12` | Fit reasons, watch-outs, missing keywords, ATS score, recruiter contact |
+| `jobhunt apply 12` | Opens the job and your tailored resume; you submit; it records the date. Refused below `min_ats_to_apply` |
+| `jobhunt mark 12 interviewing --note "Call Tue 3pm"` | Statuses: applied, interviewing, offer, rejected, not_interested, closed |
+| `jobhunt note 12 "Referred by Priya"` | Add a note |
+| `jobhunt tailor 12` | Tailor for one specific job (even a low-scoring one) |
+| `jobhunt sheet` | Open the spreadsheet |
+
+## Settings worth knowing (`~/JobHunt/config.yaml`)
+
+| Setting | What it does |
+| --- | --- |
+| `remote_only: true` | Keep only clearly remote jobs (anything saying hybrid/on-site is dropped) |
+| `job_type: contract` | Keep only contracts (C2C, W2 contract, 1099, contract-to-hire) |
+| `min_ats_to_apply: 97` | Nothing can be marked applied (board or terminal) below this ATS match |
+| `sites: [indeed, glassdoor]` | Both filter remote + contract themselves. LinkedIn can't (add LinkedIn jobs by link), ZipRecruiter blocks automated searches |
+| `max_tailor_per_run: 0` | Score only; tailor the ones you pick |
+
+## Files (all in `~/JobHunt`, readable only by you)
+
+| File | What |
+| --- | --- |
+| `config.yaml` | Your search settings |
+| `resume/resume.json` | Your master resume as facts. The only source tailoring may use |
+| `tailored/<id>-<company>-<title>.docx` | The resume for that job (and a `.txt` for paste-in forms) |
+| `Job Tracker.xlsx` | The spreadsheet. Rebuilt on every change, so edit status and notes with `jobhunt mark` / `note`, not in the sheet |
+| `jobs.db` | The data behind the spreadsheet |
+
+## How it stays honest
+
+- Tailoring gets your master resume and the job, and may only reorder, trim and reword.
+- Code then **copies** employers, titles, dates, schools and contact details from your master,
+  **removes** any skill you don't list, and **flags** any number or job keyword that wasn't in
+  your master (shown by `jobhunt tailor` and in the ATS notes). Read those before sending.
+- Recruiter name, email and phone come **only from the job posting**. Anything not literally
+  in the posting is thrown away. Nothing is looked up elsewhere.
+- Claude runs with no tools at all: it can't read your files, browse, or send anything.
+
+## The ATS score
+
+Share of the job's keywords your tailored resume contains (required ones count 3× preferred),
+minus 5 per format problem (no email/phone, missing sections, too short or long). Common
+equivalents count (BS = Bachelor's degree, Postgres = PostgreSQL). Real ATS systems vary;
+use it to spot gaps, not as a promise. A low score with an honest resume is fine: the
+"Missing" list tells you what to learn or what to mention if you really have it.
+
+## Limits
+
+- LinkedIn often blocks searches (HTTP 429) and ignores remote/contract filters, so it's
+  better to find LinkedIn and Dice jobs yourself and add them by link.
+- Postings re-shared by job boards (e.g. "Tech Ladies") show the board as the company.
+- No auto-submit, on purpose: it gets accounts banned and sends weak applications.
+
+## Develop
+
+```bash
+.venv/bin/python -m pytest -q && .venv/bin/ruff check src tests
+```

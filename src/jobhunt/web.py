@@ -1,0 +1,549 @@
+"""The board: a local web UI for Job Hunter. Run: jobhunt ui
+
+Only this Mac can reach it: it listens on 127.0.0.1, accepts only localhost Host headers
+(no DNS-rebinding), and every /api call needs a random key that only the page served here
+knows (other websites can't read or change your jobs). Slow work (searching, scoring,
+tailoring) runs one task at a time in the background; the page polls its progress.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import traceback
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from jobhunt import config, resume
+from jobhunt.app import App, ApplyBlocked, RunSummary
+from jobhunt.db import STATUSES, Job
+from jobhunt.llm import Ask, ClaudeCLI, LLMError
+from jobhunt.posting import PostingError, Reader, from_text
+from jobhunt.search import Scraper, has_job_type, is_remote
+
+MAX_BODY = 1_000_000
+STATIC = {"app.js": "text/javascript", "style.css": "text/css"}
+
+
+# --- background tasks ------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Task:
+    id: int
+    label: str
+    state: str = "running"  # running | done | error
+    messages: list[str] = field(default_factory=list)
+    started: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    finished: str | None = None
+    result: dict[str, Any] = field(default_factory=dict)
+    cost_usd: float = 0.0
+
+
+class Tasks:
+    """One slow job at a time, each with its own App (own database connection)."""
+
+    def __init__(self, make_app: Callable[[], tuple[App, ClaudeCLI | None]]) -> None:
+        self._make_app = make_app
+        self._lock = threading.Lock()
+        self._next = 1
+        self.current: Task | None = None
+
+    def start(self, label: str, work: Callable[[App, Task], dict[str, Any]]) -> Task:
+        with self._lock:
+            if self.current and self.current.state == "running":
+                raise Busy(f"Wait for '{self.current.label}' to finish.")
+            task = Task(self._next, label)
+            self._next += 1
+            self.current = task
+        thread = threading.Thread(target=self._run, args=(task, work), daemon=True)
+        thread.start()
+        return task
+
+    def _run(self, task: Task, work: Callable[[App, Task], dict[str, Any]]) -> None:
+        app, llm = self._make_app()
+        app.say = lambda msg: task.messages.append(msg)
+        try:
+            task.result = work(app, task) or {}
+            task.state = "done"
+        except (LLMError, PostingError, ValueError, KeyError, FileNotFoundError) as exc:
+            task.messages.append(f"Error: {exc.args[0] if exc.args else exc}")
+            task.state = "error"
+        except Exception:
+            traceback.print_exc()
+            task.messages.append("Error: something went wrong; see the terminal running jobhunt ui")
+            task.state = "error"
+        finally:
+            task.cost_usd = llm.total_cost_usd if llm else 0.0
+            task.finished = datetime.now().isoformat(timespec="seconds")
+            app.close()
+
+    def wait(self, timeout: float = 30) -> None:
+        """Tests: wait for the current task."""
+        import time
+
+        end = time.monotonic() + timeout
+        while self.current and self.current.state == "running" and time.monotonic() < end:
+            time.sleep(0.02)
+
+
+class Busy(Exception):
+    pass
+
+
+class HttpError(Exception):
+    def __init__(self, status: HTTPStatus, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+# --- what the page sees ----------------------------------------------------------------
+
+
+def _tailored_text(job: Job) -> str | None:
+    if not job.resume_path:
+        return None
+    path = Path(job.resume_path).with_suffix(".txt")
+    return path.read_text() if path.exists() else None
+
+
+def card(job: Job, cfg: config.Config) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "title": job.title,
+        "company": job.company,
+        "location": job.location,
+        "salary": job.salary,
+        "fit": job.fit,
+        "ats": job.ats,
+        "status": job.status,
+        "applied": job.applied,
+        "found": job.found,
+        "site": job.site,
+        "remote": is_remote(job),
+        "contract": has_job_type(job, "contract"),
+        "has_resume": bool(job.resume_path),
+        "can_apply": bool(job.resume_path) and (job.ats or 0) >= cfg.min_ats_to_apply,
+        "has_contact": bool(job.recruiter_email or job.recruiter_phone),
+    }
+
+
+def keyword_rows(job: Job, master_text: str, tailored: str | None) -> list[dict[str, Any]]:
+    rows = []
+    for kind, terms in (("required", job.keywords), ("preferred", job.preferred)):
+        for term in terms:
+            if tailored is not None and resume.contains_term(tailored, term):
+                state = "tailored"  # in the resume you'd send
+            elif resume.contains_term(master_text, term):
+                state = "master"  # you have it, the tailored resume doesn't show it (re-tailor)
+            else:
+                state = "missing"
+            rows.append({"term": term, "kind": kind, "state": state})
+    return rows
+
+
+def detail(job: Job, app: App) -> dict[str, Any]:
+    tailored = _tailored_text(job)
+    try:
+        master_text = resume.to_text(app.master)
+    except (FileNotFoundError, ValueError):
+        master_text = ""
+    notes = job.ats_notes or ""
+    checks = [n.strip() for n in notes.split(";") if n.strip().startswith(("Check", "Removed"))]
+    return card(job, app.cfg) | {
+        "url": job.apply_url,
+        "date_posted": job.date_posted,
+        "job_type": job.job_type,
+        "reasons": job.reasons,
+        "watch_out": job.watch_out,
+        "keywords": keyword_rows(job, master_text, tailored),
+        "honesty_checks": checks,
+        "recruiter_name": job.recruiter_name,
+        "recruiter_email": job.recruiter_email,
+        "recruiter_phone": job.recruiter_phone,
+        "resume_file": Path(job.resume_path).name if job.resume_path else None,
+        "tailored_text": tailored,
+        "notes": job.notes,
+        "description": job.description,
+        "search": job.search,
+        "min_ats": app.cfg.min_ats_to_apply,
+    }
+
+
+def settings(cfg: config.Config) -> dict[str, Any]:
+    return {
+        "search_terms": cfg.search_terms,
+        "locations": cfg.locations,
+        "remote_only": cfg.remote_only,
+        "job_type": cfg.job_type,
+        "sites": cfg.sites,
+        "min_fit_to_tailor": cfg.min_fit_to_tailor,
+        "min_ats_to_apply": cfg.min_ats_to_apply,
+        "config_path": str(cfg.root / "config.yaml"),
+    }
+
+
+# --- the server ------------------------------------------------------------------------
+
+
+class Board:
+    def __init__(
+        self,
+        cfg: config.Config,
+        ask_factory: Callable[[], Ask],
+        *,
+        reader_factory: Callable[[Ask], Reader] = Reader,
+        reveal: Callable[[str], None] | None = None,
+        scrape: Scraper | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.token = secrets.token_urlsafe(32)
+        self._ask_factory = ask_factory
+        self._reader_factory = reader_factory
+        self._reveal = reveal or _reveal_in_finder
+        self._scrape = scrape
+        self.app = App(cfg, ask_factory(), scrape=scrape, say=lambda _m: None)
+        self._lock = threading.RLock()  # the board's own App: one request at a time
+        self.tasks = Tasks(self._task_app)
+
+    def _task_app(self) -> tuple[App, ClaudeCLI | None]:
+        ask = self._ask_factory()
+        return App(self.cfg, ask, scrape=self._scrape), ask if isinstance(ask, ClaudeCLI) else None
+
+    def close(self) -> None:
+        self.app.close()
+
+    # --- routes --------------------------------------------------------------------------
+
+    def handle(self, method: str, path: str, body: dict[str, Any]) -> Any:
+        parts = [p for p in path.split("/") if p][1:]  # drop "api"
+        with self._lock:
+            match method, parts:
+                case "GET", ["state"]:
+                    return self.state()
+                case "GET", ["jobs", job_id]:
+                    return detail(self._job(job_id), self.app)
+                case "POST", ["jobs", job_id, "status"]:
+                    return self.set_status(self._job(job_id), body)
+                case "POST", ["jobs", job_id, "note"]:
+                    return self.add_note(self._job(job_id), body)
+                case "POST", ["jobs", job_id, "apply"]:
+                    return self.apply(self._job(job_id))
+                case "POST", ["jobs", job_id, "reveal"]:
+                    return self.reveal(self._job(job_id))
+                case "POST", ["jobs", job_id, "tailor"]:
+                    return self.tailor(self._job(job_id))
+                case "POST", ["jobs", job_id, "score"]:
+                    return self.rescore(self._job(job_id))
+                case "POST", ["add"]:
+                    return self.add(body)
+                case "POST", ["run"]:
+                    return self.run()
+                case "GET", ["resume"]:
+                    return self.resume()
+                case "POST", ["resume", "skills"]:
+                    return self.add_skill(body)
+                case "POST", ["resume", "skills", "remove"]:
+                    return self.remove_skill(body)
+        raise HttpError(HTTPStatus.NOT_FOUND, "No such action.")
+
+    def _job(self, job_id: str) -> Job:
+        if not job_id.isdigit():
+            raise HttpError(HTTPStatus.NOT_FOUND, "No such job.")
+        job = self.app.store.get(int(job_id))
+        if job is None:
+            raise HttpError(HTTPStatus.NOT_FOUND, f"No job #{job_id}.")
+        return job
+
+    def state(self) -> dict[str, Any]:
+        jobs = self.app.store.list()
+        task = self.tasks.current
+        try:
+            master = self.app.master
+            who = {"name": master.get("name"), "headline": master.get("headline")}
+        except (FileNotFoundError, ValueError):
+            who = None
+        return {
+            "jobs": [card(j, self.cfg) for j in jobs],
+            "statuses": list(STATUSES),
+            "settings": settings(self.cfg),
+            "resume": who,
+            "task": asdict(task) if task else None,
+        }
+
+    def set_status(self, job: Job, body: dict[str, Any]) -> dict[str, Any]:
+        status = str(body.get("status", ""))
+        if status not in STATUSES:
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"Unknown status '{status}'.")
+        assert job.id is not None
+        try:
+            updated = self.app.mark(job.id, status)
+        except ApplyBlocked as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
+        return detail(updated, self.app)
+
+    def add_note(self, job: Job, body: dict[str, Any]) -> dict[str, Any]:
+        note = str(body.get("note", "")).strip()
+        if not note:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "The note is empty.")
+        assert job.id is not None
+        stamped = f"{datetime.now():%b %d}: {note[:2000]}"
+        return detail(self.app.mark(job.id, job.status, stamped), self.app)
+
+    def apply(self, job: Job) -> dict[str, Any]:
+        """Check your rule, show the resume in Finder; the page opens the posting itself."""
+        try:
+            self.app.check_can_apply(job)
+        except ApplyBlocked as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
+        if job.resume_path:
+            self._reveal(job.resume_path)
+        return {"url": job.apply_url}
+
+    def reveal(self, job: Job) -> dict[str, Any]:
+        if not job.resume_path:
+            raise HttpError(HTTPStatus.CONFLICT, "No tailored resume yet.")
+        path = Path(job.resume_path).resolve()
+        if not path.is_relative_to(self.cfg.tailored_dir.resolve()) or not path.exists():
+            raise HttpError(HTTPStatus.CONFLICT, "The resume file isn't there any more.")
+        self._reveal(str(path))
+        return {"ok": True}
+
+    # --- background work ---------------------------------------------------------------
+
+    def _start(self, label: str, work: Callable[[App, Task], dict[str, Any]]) -> dict[str, Any]:
+        try:
+            return asdict(self.tasks.start(label, work))
+        except Busy as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
+
+    def tailor(self, job: Job) -> dict[str, Any]:
+        assert job.id is not None
+        job_id = job.id
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            current = app.require(job_id)
+            if not current.keywords:
+                task.messages.append("Scoring it first...")
+                current = app.score_one(current)
+            task.messages.append("Tailoring your resume...")
+            _, report, result = app.tailor(current)
+            app.export()
+            task.messages.append(f"ATS match: {report.score}%")
+            task.messages += [f"Check: {w}" for w in result.warnings]
+            return {"job_id": job_id, "ats": report.score}
+
+        return self._start(f"Tailor #{job_id}", work)
+
+    def rescore(self, job: Job) -> dict[str, Any]:
+        assert job.id is not None
+        job_id = job.id
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append("Scoring against your current resume...")
+            scored = app.score_one(app.require(job_id))
+            app.export()
+            return {"job_id": job_id, "fit": scored.fit}
+
+        return self._start(f"Re-score #{job_id}", work)
+
+    def add(self, body: dict[str, Any]) -> dict[str, Any]:
+        link = str(body.get("link") or "").strip()
+        text = str(body.get("text") or "").strip()
+        if not link and not text:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Paste a job link or a job description.")
+        if link and not re.match(r"^https?://", link):
+            raise HttpError(HTTPStatus.BAD_REQUEST, "A link starts with https://")
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            reader = self._reader_factory(app.ask)
+            posting = None
+            if link:
+                task.messages.append("Reading the job page...")
+                try:
+                    posting = reader.from_url(link)
+                except PostingError as exc:
+                    if not text:
+                        raise PostingError(
+                            f"Couldn't read that page ({exc}). Open it, copy the whole job "
+                            "description and paste it in the box with the link."
+                        ) from exc
+                    task.messages.append(f"Couldn't read the page ({exc}); using your text.")
+            if posting is None:
+                task.messages.append("Reading the description you pasted...")
+                posting = from_text(app.ask, text, link or None)
+            task.messages.append("Scoring it against your resume...")
+            job, new = app.add(posting)
+            if not new:
+                task.messages.append(f"Already in your list as #{job.id}.")
+            return {"job_id": job.id, "new": new}
+
+        return self._start("Add a job", work)
+
+    def run(self) -> dict[str, Any]:
+        def work(app: App, task: Task) -> dict[str, Any]:
+            summary: RunSummary = app.run()
+            s = summary.search
+            if s is not None:
+                task.messages.append(
+                    f"Found {s.found} postings, {summary.added} new; scored {summary.scored}; "
+                    f"tailored {len(summary.tailored)}."
+                )
+            task.messages += [f"Note: {e}" for e in summary.errors]
+            return {"added": summary.added, "scored": summary.scored}
+
+        return self._start("Find jobs", work)
+
+    # --- master resume -----------------------------------------------------------------
+
+    def resume(self) -> dict[str, Any]:
+        try:
+            master = self.app.master
+        except (FileNotFoundError, ValueError) as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, str(exc)) from exc
+        added = next((g["items"] for g in master["skills"] if g["category"] == App.ADDED_GROUP), [])
+        return {
+            "name": master["name"],
+            "headline": master["headline"],
+            "experience": [
+                {"title": e["title"], "org": e["org"], "dates": e["dates"]}
+                for e in master["experience"]
+            ],
+            "skills": master["skills"],
+            "added_skills": added,
+            "path": str(self.cfg.resume_json),
+        }
+
+    def add_skill(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            added = self.app.add_skill(str(body.get("skill", "")))
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        return {"added": added} | self.resume()
+
+    def remove_skill(self, body: dict[str, Any]) -> dict[str, Any]:
+        removed = self.app.remove_added_skill(str(body.get("skill", "")))
+        return {"removed": removed} | self.resume()
+
+
+def _reveal_in_finder(path: str) -> None:
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-R", path], check=False)
+
+
+def page(token: str) -> bytes:
+    html = resources.files("jobhunt").joinpath("static/index.html").read_text()
+    return html.replace("{{TOKEN}}", token).encode()
+
+
+def make_handler(board: Board, port: int) -> type[BaseHTTPRequestHandler]:
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "JobHunter"
+        sys_version = ""
+
+        def log_message(self, fmt: str, *args: Any) -> None:  # quiet; errors still print
+            pass
+
+        def _send(self, status: int, body: bytes, kind: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, status: int, data: Any) -> None:
+            self._send(status, json.dumps(data).encode(), "application/json")
+
+        def _guard(self) -> bool:
+            if self.headers.get("Host", "") not in allowed_hosts:
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Open the board at 127.0.0.1."})
+                return False
+            return True
+
+        def do_GET(self) -> None:
+            if not self._guard():
+                return
+            path = urlsplit(self.path).path
+            if path == "/":
+                self._send(HTTPStatus.OK, page(board.token), "text/html; charset=utf-8")
+            elif path.startswith("/static/") and path[8:] in STATIC:
+                body = resources.files("jobhunt").joinpath(f"static/{path[8:]}").read_bytes()
+                self._send(HTTPStatus.OK, body, f"{STATIC[path[8:]]}; charset=utf-8")
+            elif path.startswith("/api/"):
+                self._api("GET", path, {})
+            else:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+
+        def do_POST(self) -> None:
+            if not self._guard():
+                return
+            path = urlsplit(self.path).path
+            if not path.startswith("/api/"):
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Too much text."})
+                return
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Send JSON."})
+                return
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "Bad JSON."})
+                return
+            self._api("POST", path, body if isinstance(body, dict) else {})
+
+        def _api(self, method: str, path: str, body: dict[str, Any]) -> None:
+            if not secrets.compare_digest(self.headers.get("X-Jobhunt-Key", ""), board.token):
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Reload the page."})
+                return
+            try:
+                self._json(HTTPStatus.OK, board.handle(method, path, body))
+            except HttpError as exc:
+                self._json(exc.status, {"error": str(exc)})
+            except Exception:
+                traceback.print_exc()
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Something went wrong."})
+
+    return Handler
+
+
+def serve(port: int = 8790, open_browser: bool = True) -> None:
+    cfg = config.load()
+    board = Board(cfg, lambda: ClaudeCLI(model=cfg.model))
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(board, port))
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Job Hunter board: {url}  (Ctrl+C to stop)")
+    if open_browser and sys.platform == "darwin":
+        subprocess.run(["open", url], check=False)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
+        board.close()

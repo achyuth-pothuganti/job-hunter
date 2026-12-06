@@ -1,0 +1,38 @@
+[project]
+name = "job-hunter"
+version = "0.1.0"
+description = "Find matching jobs, tailor your resume honestly, check keywords, track applications. You press Submit."
+requires-python = ">=3.11"
+dependencies = [
+    "python-jobspy>=1.5",
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
+    "pypdf>=5.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+jobhunt = "jobhunt.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+jobhunt = ["config.example.yaml", "static/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

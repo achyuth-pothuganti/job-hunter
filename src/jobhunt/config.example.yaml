@@ -1,0 +1,31 @@
+# Job Hunter settings. Edit this file, then run: jobhunt run
+
+# What to search for. Every search term is tried in every location.
+search_terms:
+  - software engineer
+  - full stack developer
+locations:
+  - United States
+
+remote_only: false          # true: only clearly remote jobs (hybrid and on-site are dropped)
+job_type: ""                # "" for any, or: contract, fulltime, parttime, temporary, internship
+sites: [indeed, linkedin]   # also possible: glassdoor, zip_recruiter, google
+country: usa                # Indeed/Glassdoor country, e.g. usa, india, uk, canada
+hours_old: 72               # only jobs posted in the last N hours
+results_per_search: 25      # per site, per search term, per location
+
+# Jobs are dropped before scoring if the title contains any of these words.
+exclude_title_words: [senior, sr, staff, principal, lead, manager, director, intern]
+exclude_companies: []
+min_salary: 0               # yearly; jobs that don't list pay are kept
+
+# Tell the scorer what matters to you, in plain words. It's used only for scoring.
+about_me: |
+  I'm looking for entry-level to mid-level roles (0-3 years of experience).
+  Say if a job requires a security clearance or US citizenship.
+
+# Your master resume: .docx, .pdf, .md or .txt. Import it with: jobhunt resume <file>
+min_fit_to_tailor: 70       # tailor a resume only for jobs scoring at least this (0-100)
+min_ats_to_apply: 0         # jobhunt apply refuses jobs whose ATS match is below this (0-100)
+max_tailor_per_run: 10
+model: sonnet               # Claude model for scoring and tailoring

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="jobhunt-key" content="{{TOKEN}}">
+  <title>Job Hunter</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">◎</span>
+      <div>
+        <h1>Job Hunter</h1>
+        <div class="who" id="who"></div>
+      </div>
+    </div>
+    <div class="filters">
+      <input id="q" type="search" placeholder="Search company, title, skill…" aria-label="Search jobs">
+      <label class="toggle"><input type="checkbox" id="f-remote"> Remote</label>
+      <label class="toggle"><input type="checkbox" id="f-contract"> Contract</label>
+      <label class="toggle"><input type="checkbox" id="f-closed"> Show closed</label>
+    </div>
+    <div class="actions">
+      <button class="ghost" id="btn-resume">My resume</button>
+      <button class="secondary" id="btn-run">Find jobs</button>
+      <button class="primary" id="btn-add">+ Add job</button>
+    </div>
+  </header>
+
+  <div class="rules" id="rules"></div>
+  <div class="task" id="task" hidden></div>
+
+  <main class="board" id="board" aria-label="Job board"></main>
+
+  <aside class="drawer" id="drawer" aria-label="Job details" hidden></aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <dialog id="dlg-add">
+    <form method="dialog" class="dlg">
+      <h2>Add a job you found</h2>
+      <p class="muted">Paste a link from Dice, LinkedIn or a company careers page. If the page
+        can't be read (LinkedIn often needs sign-in), also paste the job description.</p>
+      <label>Job link <input id="add-link" type="url" placeholder="https://www.dice.com/job-detail/…"></label>
+      <label>Job description (optional)
+        <textarea id="add-text" rows="8" placeholder="Paste the whole posting here if the link can't be read"></textarea>
+      </label>
+      <div class="dlg-actions">
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="ok" class="primary" id="add-go">Add and score</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-confirm">
+    <form method="dialog" class="dlg">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div class="dlg-actions">
+        <button value="cancel" class="ghost" id="confirm-no">Cancel</button>
+        <button value="ok" class="primary" id="confirm-yes">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-resume">
+    <div class="dlg wide" id="resume-body"></div>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

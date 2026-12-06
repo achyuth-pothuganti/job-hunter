@@ -1,0 +1,26 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Job Hunter: open the board",
+      "type": "shell",
+      "command": "${workspaceFolder}/.venv/bin/jobhunt ui",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "Job Hunter: find jobs",
+      "type": "shell",
+      "command": "${workspaceFolder}/.venv/bin/jobhunt run",
+      "problemMatcher": []
+    },
+    {
+      "label": "Tests + lint",
+      "type": "shell",
+      "command": "${workspaceFolder}/.venv/bin/python -m pytest -q && ${workspaceFolder}/.venv/bin/ruff check src tests",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    }
+  ]
+}

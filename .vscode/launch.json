@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Board (jobhunt ui)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "jobhunt.cli",
+      "args": ["ui", "--no-open"],
+      "justMyCode": true
+    },
+    {
+      "name": "jobhunt list",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "jobhunt.cli",
+      "args": ["list"]
+    },
+    {
+      "name": "Current test file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["${file}", "-q"]
+    }
+  ]
+}

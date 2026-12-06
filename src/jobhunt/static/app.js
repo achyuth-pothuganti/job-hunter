@@ -1,0 +1,409 @@
+"use strict";
+// Job Hunter board. All job text is inserted with textContent, never as HTML.
+
+const KEY = document.querySelector('meta[name="jobhunt-key"]').content;
+
+const COLUMNS = [
+  { id: "review", name: "To review", hint: "scored, not tailored", statuses: ["new", "scored"], drop: "scored" },
+  { id: "ready", name: "Ready", hint: "resume tailored", statuses: ["ready"], drop: "ready" },
+  { id: "applied", name: "Applied", hint: "you submitted", statuses: ["applied"], drop: "applied" },
+  { id: "interviewing", name: "Interviewing", statuses: ["interviewing"], drop: "interviewing" },
+  { id: "offer", name: "Offer", statuses: ["offer"], drop: "offer" },
+  { id: "closed", name: "Closed", hint: "skipped, rejected, passed", statuses: ["skipped", "rejected", "not_interested", "closed"], drop: "not_interested", optional: true },
+];
+
+const state = { jobs: [], settings: null, task: null, statuses: [], selected: null, detail: null };
+let pollTimer = null;
+let lastTaskSeen = null;
+
+// --- tiny DOM helper -----------------------------------------------------------------
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "text") el.textContent = v;
+    else if (k === "style") el.style.cssText = v; // CSP blocks style attributes, not CSSOM
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (id) => document.getElementById(id);
+
+// --- API -----------------------------------------------------------------------------
+async function api(path, body) {
+  const opts = { headers: { "X-Jobhunt-Key": KEY } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(`/api/${path}`, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function toast(msg, bad = false) {
+  const el = h("div", { class: bad ? "toast bad" : "toast", text: msg });
+  $("toasts").append(el);
+  setTimeout(() => el.remove(), bad ? 7000 : 3500);
+}
+
+async function attempt(fn) {
+  try { return await fn(); } catch (err) { toast(err.message, true); return null; }
+}
+
+// --- loading -------------------------------------------------------------------------
+async function refresh() {
+  const data = await attempt(() => api("state"));
+  if (!data) return;
+  Object.assign(state, { jobs: data.jobs, settings: data.settings, task: data.task, statuses: data.statuses });
+  $("who").textContent = data.resume ? `${data.resume.name} · ${data.resume.headline || ""}` : "No resume imported yet: run jobhunt resume <file>";
+  renderRules();
+  renderTask();
+  renderBoard();
+  schedulePoll();
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const running = state.task && state.task.state === "running";
+  pollTimer = setTimeout(refresh, running ? 1200 : 20000);
+  // When a task finishes, refresh the open drawer and say so once.
+  if (state.task && state.task.state !== "running" && lastTaskSeen === state.task.id) {
+    lastTaskSeen = null;
+    const r = state.task.result || {};
+    if (state.task.state === "done") toast(`${state.task.label}: done`);
+    if (r.job_id) select(r.job_id);
+    else if (state.selected) select(state.selected);
+  }
+  if (running) lastTaskSeen = state.task.id;
+}
+
+// --- header bits ---------------------------------------------------------------------
+function renderRules() {
+  const s = state.settings;
+  if (!s) return;
+  const rules = $("rules");
+  rules.replaceChildren(
+    h("span", { text: "Your rules:" }),
+    s.remote_only && h("span", { class: "rule", text: "Remote only" }),
+    s.job_type && h("span", { class: "rule", text: `${s.job_type[0].toUpperCase()}${s.job_type.slice(1)} only` }),
+    h("span", { class: "rule", text: `Apply only at ≥ ${s.min_ats_to_apply}% ATS match` }),
+    h("span", { class: "rule", text: `Tailor at fit ≥ ${s.min_fit_to_tailor}` }),
+    h("span", { class: "rule", title: s.search_terms.join(", "), text: `${s.search_terms.length} searches: ${s.search_terms.join(", ")}` }),
+    h("span", { class: "muted", text: `Change these in ${s.config_path}` }),
+  );
+}
+
+function renderTask() {
+  const t = state.task;
+  const box = $("task");
+  if (!t) { box.hidden = true; return; }
+  box.hidden = false;
+  box.className = `task ${t.state === "running" ? "" : t.state}`;
+  const msgs = h("div", { class: "msgs" }, (t.messages.length ? t.messages : ["Starting…"]).slice(-6).map((m) => h("div", { text: m })));
+  const cost = t.cost_usd ? ` · Claude usage $${t.cost_usd.toFixed(2)}` : "";
+  box.replaceChildren(
+    t.state === "running" ? h("div", { class: "spinner" }) : h("span", { text: t.state === "done" ? "✓" : "!" }),
+    h("div", {}, h("b", { text: t.label }), h("div", { class: "muted", text: t.state === "running" ? "working…" : `${t.state}${cost}` })),
+    msgs,
+    t.state !== "running" && h("button", { class: "ghost small", onclick: () => { box.hidden = true; state.task = null; }, text: "Dismiss" }),
+  );
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+// --- board ---------------------------------------------------------------------------
+function visibleJobs() {
+  const q = $("q").value.trim().toLowerCase();
+  return state.jobs.filter((j) => {
+    if ($("f-remote").checked && !j.remote) return false;
+    if ($("f-contract").checked && !j.contract) return false;
+    if (q && !`${j.title} ${j.company || ""} ${j.location || ""}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function atsPill(j) {
+  if (j.ats === null || j.ats === undefined) return h("span", { class: "pill", text: "ATS –" });
+  const min = state.settings ? state.settings.min_ats_to_apply : 0;
+  const cls = j.ats >= min ? "good" : j.ats >= min - 15 ? "warn" : "bad";
+  return h("span", { class: `pill ${cls}`, title: `Matches ${j.ats}% of the job's keywords; you apply at ${min}%`, text: `ATS ${j.ats}` });
+}
+
+function fitPill(j) {
+  if (j.fit === null || j.fit === undefined) return h("span", { class: "pill", text: "Fit –" });
+  const cls = j.fit >= 75 ? "good" : j.fit >= 50 ? "warn" : "bad";
+  return h("span", { class: `pill ${cls}`, title: "How well the job fits your experience", text: `Fit ${j.fit}` });
+}
+
+function cardEl(j) {
+  const el = h("article", {
+    class: `card${state.selected === j.id ? " selected" : ""}`, draggable: "true", tabindex: "0",
+    "aria-label": `${j.title} at ${j.company || "unknown"}`,
+    onclick: () => select(j.id),
+    onkeydown: (e) => { if (e.key === "Enter") select(j.id); },
+    ondragstart: (e) => { e.dataTransfer.setData("text/plain", String(j.id)); el.classList.add("dragging"); },
+    ondragend: () => el.classList.remove("dragging"),
+  },
+    h("div", { class: "co" }, h("span", { text: j.company || "Unknown company" }), h("span", { text: `#${j.id}` })),
+    h("div", { class: "ti", text: j.title }),
+    h("div", { class: "chips" },
+      j.remote && h("span", { class: "chip on", text: "Remote" }),
+      j.contract && h("span", { class: "chip on", text: "Contract" }),
+      j.salary && h("span", { class: "chip", text: j.salary }),
+      !j.remote && j.location && h("span", { class: "chip", text: j.location }),
+    ),
+    h("div", { class: "foot" }, fitPill(j), atsPill(j),
+      j.has_contact && h("span", { title: "Recruiter contact in the posting", text: "✉" }),
+      h("span", { class: "right", text: j.applied ? `applied ${j.applied}` : j.site || "" })),
+  );
+  return el;
+}
+
+function renderBoard() {
+  const jobs = visibleJobs();
+  const showClosed = $("f-closed").checked;
+  const board = $("board");
+  board.replaceChildren(...COLUMNS.filter((c) => !c.optional || showClosed).map((c) => {
+    const mine = jobs.filter((j) => c.statuses.includes(j.status));
+    const col = h("section", { class: "col", "aria-label": c.name },
+      h("div", { class: "col-head" },
+        h("h2", {}, c.name, c.hint && h("span", { class: "hint", text: c.hint })),
+        h("span", { class: "count", text: mine.length })),
+      h("div", { class: "cards" }, mine.length ? mine.map(cardEl) : h("div", { class: "empty", text: c.id === "review" ? "No jobs yet. Use Find jobs or + Add job." : "Drag a card here" })),
+    );
+    col.addEventListener("dragover", (e) => { e.preventDefault(); col.classList.add("over"); });
+    col.addEventListener("dragleave", () => col.classList.remove("over"));
+    col.addEventListener("drop", (e) => {
+      e.preventDefault();
+      col.classList.remove("over");
+      const id = Number(e.dataTransfer.getData("text/plain"));
+      const job = state.jobs.find((j) => j.id === id);
+      if (job && !c.statuses.includes(job.status)) setStatus(id, c.drop);
+    });
+    return col;
+  }));
+}
+
+async function setStatus(id, status) {
+  const d = await attempt(() => api(`jobs/${id}/status`, { status }));
+  if (!d) return;
+  toast(`#${id} → ${status.replace("_", " ")}`);
+  await refresh();
+  if (state.selected === id) renderDrawer(d);
+}
+
+// --- drawer --------------------------------------------------------------------------
+async function select(id) {
+  state.selected = id;
+  const d = await attempt(() => api(`jobs/${id}`));
+  if (!d) return;
+  renderDrawer(d);
+  renderBoard();
+}
+
+function closeDrawer() {
+  state.selected = null;
+  $("drawer").hidden = true;
+  $("scrim").hidden = true;
+  renderBoard();
+}
+
+function section(title, ...kids) { return h("div", { class: "sec" }, h("h3", { text: title }), ...kids); }
+
+function renderDrawer(d) {
+  state.detail = d;
+  const busy = state.task && state.task.state === "running";
+  const statusSel = h("select", { "aria-label": "Status", onchange: (e) => setStatus(d.id, e.target.value) },
+    state.statuses.map((s) => h("option", { value: s, selected: s === d.status, text: s.replace("_", " ") })));
+
+  const applyBtn = h("button", {
+    class: "primary", disabled: !d.can_apply || d.status === "applied",
+    title: d.can_apply ? "Open the posting and your resume; you submit" : `Needs a tailored resume with ≥ ${d.min_ats}% ATS match`,
+    onclick: () => startApply(d), text: d.status === "applied" ? "Applied ✓" : "Apply…",
+  });
+
+  const head = h("div", { class: "d-head" },
+    h("div", { class: "row" },
+      h("div", {}, h("div", { class: "co", text: `${d.company || "Unknown company"} · #${d.id}` })),
+      h("button", { class: "ghost close", "aria-label": "Close", onclick: closeDrawer, text: "×" })),
+    h("h2", { text: d.title }),
+    h("div", { class: "chips" },
+      d.remote && h("span", { class: "chip on", text: "Remote" }),
+      d.contract && h("span", { class: "chip on", text: "Contract" }),
+      d.job_type && !d.contract && h("span", { class: "chip", text: d.job_type }),
+      d.salary && h("span", { class: "chip", text: d.salary }),
+      d.location && h("span", { class: "chip", text: d.location }),
+      d.date_posted && h("span", { class: "chip", text: `posted ${d.date_posted}` }),
+    ),
+    h("div", { class: "d-actions" },
+      statusSel,
+      h("button", { class: "secondary", disabled: busy, onclick: () => runTask(`jobs/${d.id}/tailor`), text: d.has_resume ? "Re-tailor resume" : "Tailor resume" }),
+      applyBtn,
+      /^https?:\/\//.test(d.url) && h("button", { class: "ghost", onclick: () => window.open(d.url, "_blank", "noopener"), text: "Open posting ↗" }),
+      d.has_resume && h("button", { class: "ghost", onclick: () => attempt(() => api(`jobs/${d.id}/reveal`, {})), text: "Show resume in Finder" }),
+    ),
+  );
+
+  // Scores
+  const min = d.min_ats;
+  const atsVal = d.ats ?? 0;
+  const atsBox = h("div", { class: "score" },
+    h("div", { class: "big" }, d.ats === null ? "–" : `${d.ats}%`, h("small", { text: " ATS match" })),
+    h("div", { class: "meter" },
+      h("div", { style: `width:${Math.min(100, atsVal)}%` }),
+      min ? h("div", { class: "mark", style: `left:${min}%`, title: `Your minimum: ${min}%` }) : null),
+    h("div", { class: "sub", text: d.ats === null ? "Tailor the resume to measure it" : atsVal >= min ? `Meets your ${min}% bar` : `${min - atsVal} points below your ${min}% bar` }),
+  );
+  const fitBox = h("div", { class: "score" },
+    h("div", { class: "big" }, d.fit ?? "–", h("small", { text: " / 100 fit" })),
+    h("div", { class: "meter" }, h("div", { style: `width:${d.fit ?? 0}%` })),
+    h("div", { class: "sub", text: "How well it fits your experience" }),
+  );
+  const scores = section("Match",
+    h("div", { class: "scores" }, fitBox, atsBox),
+    d.reasons && h("p", { class: "reasons", text: d.reasons }),
+    d.watch_out && h("div", { class: "callout" }, h("b", { text: "Watch out: " }), d.watch_out),
+  );
+
+  // Keywords
+  const kwChip = (k) => h("span", { class: `kw ${k.state}${k.kind === "preferred" ? " pref" : ""}`, title: k.kind === "preferred" ? "Preferred (nice to have)" : "Required" },
+    k.term,
+    k.state === "missing" && h("button", { onclick: () => haveSkill(k.term), title: "Only if you have really used it", text: "+ I have this" }));
+  const req = d.keywords.filter((k) => k.kind === "required");
+  const pref = d.keywords.filter((k) => k.kind === "preferred");
+  const keywords = section("Keywords the job asks for",
+    h("div", { class: "kw-legend" },
+      h("span", { class: "l-t", text: "in your tailored resume" }),
+      h("span", { class: "l-m", text: "on your resume, re-tailor to include" }),
+      h("span", { class: "l-x", text: "missing" })),
+    req.length ? h("div", { class: "kws" }, req.map(kwChip)) : h("p", { class: "muted", text: "Score the job to see its keywords." }),
+    pref.length && h("div", { class: "kws", style: "margin-top:8px" }, h("span", { class: "muted", text: "Nice to have:" }), pref.map(kwChip)),
+    h("p", { class: "muted", style: "margin-top:10px;font-size:12px", text: "“I have this” adds the skill to your master resume. Only use it for things you've really done: interviewers ask about every line." }),
+  );
+
+  const checks = d.honesty_checks.length && section("Check before sending",
+    h("div", { class: "callout bad" }, h("b", { text: "The tailored resume has wording your master doesn't. Keep it only if it's true:" }),
+      h("ul", { class: "checks" }, d.honesty_checks.map((c) => h("li", { text: c })))));
+
+  const contact = (d.recruiter_name || d.recruiter_email || d.recruiter_phone) && section("Recruiter (from the posting)",
+    h("dl", { class: "contact" },
+      d.recruiter_name && [h("dt", { text: "Name" }), h("dd", { text: d.recruiter_name })],
+      d.recruiter_email && [h("dt", { text: "Email" }), h("dd", {}, h("a", { href: `mailto:${encodeURIComponent(d.recruiter_email).replace("%40", "@")}`, text: d.recruiter_email }))],
+      d.recruiter_phone && [h("dt", { text: "Phone" }), h("dd", {}, h("a", { href: `tel:${d.recruiter_phone.replace(/[^\d+]/g, "")}`, text: d.recruiter_phone }))]));
+
+  const noteInput = h("input", { placeholder: "Add a note (call booked, rate discussed…)", "aria-label": "New note" });
+  const addNote = async () => {
+    const note = noteInput.value.trim();
+    if (!note) return;
+    const nd = await attempt(() => api(`jobs/${d.id}/note`, { note }));
+    if (nd) { renderDrawer(nd); toast("Note saved"); }
+  };
+  noteInput.addEventListener("keydown", (e) => { if (e.key === "Enter") addNote(); });
+  const notes = section("Notes",
+    d.notes && h("div", { class: "notes", text: d.notes }),
+    h("div", { class: "note-row" }, noteInput, h("button", { onclick: addNote, text: "Add" })));
+
+  const texts = section("Details",
+    d.tailored_text && h("details", {}, h("summary", { text: `Tailored resume (${d.resume_file})` }), h("div", { class: "pre", text: d.tailored_text })),
+    d.description && h("details", { style: "margin-top:10px" }, h("summary", { text: "Job description" }), h("div", { class: "pre", text: d.description })),
+    h("p", { class: "muted", style: "font-size:12px;margin-top:10px", text: `Found ${d.found || ""} via ${d.search || d.site || "search"}` }),
+    h("button", { class: "ghost small", disabled: busy, onclick: () => runTask(`jobs/${d.id}/score`), text: "Re-score against my current resume" }),
+  );
+
+  $("drawer").replaceChildren(head, h("div", { class: "d-body" }, scores, keywords, checks, contact, notes, texts));
+  $("drawer").hidden = false;
+  $("scrim").hidden = false;
+}
+
+// --- actions -------------------------------------------------------------------------
+async function runTask(path, body = {}) {
+  const t = await attempt(() => api(path, body));
+  if (t) { state.task = t; lastTaskSeen = t.id; renderTask(); schedulePoll(); }
+}
+
+function confirmBox(title, text, yes = "OK", no = "Cancel") {
+  return new Promise((resolve) => {
+    $("confirm-title").textContent = title;
+    $("confirm-text").textContent = text;
+    $("confirm-yes").textContent = yes;
+    $("confirm-no").textContent = no;
+    const dlg = $("dlg-confirm");
+    dlg.onclose = () => resolve(dlg.returnValue === "ok");
+    dlg.returnValue = "";
+    dlg.showModal();
+  });
+}
+
+async function haveSkill(term) {
+  const ok = await confirmBox(`Add “${term}” to your resume?`,
+    "It goes into an “Additional skills” group on your master resume and is used for every job from now on. Only add it if you have really worked with it. You can remove it under My resume.",
+    "Yes, I have it", "Cancel");
+  if (!ok) return;
+  const r = await attempt(() => api("resume/skills", { skill: term }));
+  if (!r) return;
+  toast(r.added ? `Added “${term}”. Re-tailor to update the ATS match.` : `Your resume already mentions “${term}”. Re-tailor to include it.`);
+  if (state.selected) select(state.selected);
+}
+
+async function startApply(d) {
+  const r = await attempt(() => api(`jobs/${d.id}/apply`, {}));
+  if (!r) return;
+  if (/^https?:\/\//.test(r.url)) window.open(r.url, "_blank", "noopener");
+  const done = await confirmBox("Your turn",
+    "The posting opened in a new tab and your tailored resume is shown in Finder. Fill in the form, attach the resume, read everything once and press Submit yourself. Did you submit it?",
+    "Yes, I submitted", "Not yet");
+  if (done) setStatus(d.id, "applied");
+}
+
+async function showResume() {
+  const r = await attempt(() => api("resume"));
+  if (!r) return;
+  const body = $("resume-body");
+  const remove = async (skill) => {
+    const res = await attempt(() => api("resume/skills/remove", { skill }));
+    if (res) { toast(`Removed “${skill}”`); showResume(); }
+  };
+  body.replaceChildren(
+    h("div", { class: "row", style: "display:flex;justify-content:space-between" },
+      h("div", {}, h("h2", { text: r.name }), h("div", { class: "muted", text: r.headline })),
+      h("button", { class: "ghost close", onclick: () => $("dlg-resume").close(), text: "×" })),
+    h("p", { class: "muted", text: `Tailoring only ever uses this resume (${r.path}). To replace it: jobhunt resume <file>` }),
+    h("h3", { text: "Skills you added here" }),
+    r.added_skills.length
+      ? h("div", { class: "kws" }, r.added_skills.map((s) => h("span", { class: "kw tailored" }, s, h("button", { onclick: () => remove(s), text: "remove" }))))
+      : h("p", { class: "muted", text: "None yet. Use “+ I have this” on a job's missing keywords." }),
+    h("h3", { text: "Experience" }),
+    h("ul", { class: "checks" }, r.experience.map((e) => h("li", { text: `${e.title}, ${e.org} (${e.dates})` }))),
+    h("h3", { text: "All skills" }),
+    h("div", { class: "skill-groups" }, r.skills.map((g) => h("div", { class: "g" }, h("b", { text: g.category || "Skills" }), g.items.join(", ")))),
+  );
+  $("dlg-resume").showModal();
+}
+
+// --- wiring --------------------------------------------------------------------------
+$("btn-add").addEventListener("click", () => { $("add-link").value = ""; $("add-text").value = ""; $("dlg-add").showModal(); });
+$("dlg-add").addEventListener("close", () => {
+  if ($("dlg-add").returnValue !== "ok") return;
+  const link = $("add-link").value.trim();
+  const text = $("add-text").value.trim();
+  if (!link && !text) { toast("Paste a job link or a description", true); return; }
+  runTask("add", { link, text });
+});
+$("btn-run").addEventListener("click", async () => {
+  const ok = await confirmBox("Search for new jobs?", "Searches your job sites with your settings, scores every new job against your resume and tailors the best ones. It takes a few minutes and uses some of your Claude plan.", "Search", "Cancel");
+  if (ok) runTask("run");
+});
+$("btn-resume").addEventListener("click", showResume);
+$("scrim").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawer").hidden && !document.querySelector("dialog[open]")) closeDrawer(); });
+for (const id of ["q", "f-remote", "f-contract", "f-closed"]) $(id).addEventListener("input", renderBoard);
+
+refresh();
