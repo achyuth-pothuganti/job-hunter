@@ -347,12 +347,22 @@ def merge(
     # Skills: only ones the master already lists.
     # Skills: only ones your master resume mentions somewhere (skills list, summary or bullets).
     allowed = {_norm(item) for group in master["skills"] for item in group["items"]}
+    # "AWS (EC2, S3, ...)" by its head, "AWS": if the tailored version of such an item adds
+    # something, fall back to your original wording instead of losing the whole item.
+    originals = {
+        _norm(item.split("(")[0]): item for group in master["skills"] for item in group["items"]
+    }
     groups, removed = [], []
     for group in answer.get("skills", []):
         items = []
         for item in group.get("items", []):
-            known = _norm(item) in allowed or contains_term(master_text, item)
-            (items if known else removed).append(item)
+            if _norm(item) in allowed or contains_term(master_text, item):
+                items.append(item)
+            elif (orig := originals.get(_norm(item.split("(")[0]))) and orig not in items:
+                items.append(orig)
+                removed.append(f"{item} (kept your original: {orig})")
+            else:
+                removed.append(item)
         if items:
             groups.append({"category": group.get("category", ""), "items": items})
     if groups:

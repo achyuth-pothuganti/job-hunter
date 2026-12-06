@@ -392,3 +392,16 @@ def test_config_rejects_unknown_job_type(home: Path) -> None:
         config.load(home)
     (home / "config.yaml").write_text("search_terms: [x]\njob_type: Full-Time\n")
     assert config.load(home).job_type == "fulltime"
+
+
+def test_merge_keeps_original_when_a_skill_item_is_padded(master: dict[str, Any]) -> None:
+    master["skills"].append({"category": "Cloud", "items": ["AWS (EC2, S3, Lambda)"]})
+    answer = {
+        "summary": "",
+        "experience": [],
+        "projects": [],
+        "skills": [{"category": "Cloud", "items": ["AWS (EC2, S3, Lambda, Step Functions)"]}],
+    }
+    t = resume.merge(master, answer)
+    assert t.resume["skills"] == [{"category": "Cloud", "items": ["AWS (EC2, S3, Lambda)"]}]
+    assert "kept your original: AWS (EC2, S3, Lambda)" in t.warnings[0]
