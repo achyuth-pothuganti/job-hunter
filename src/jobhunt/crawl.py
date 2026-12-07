@@ -5,11 +5,19 @@ boards.greenhouse.io, jobs.lever.co and the other hiring systems gives thousands
 ids (the first part of each path). They are queued in explore.db and checked a few hundred
 at a time, the same way as a link in a listing: a company is added only if its job list
 loads. Nothing here logs in anywhere or applies to anything.
+
+When the index server doesn't answer, the same index is read from Common Crawl's file
+server instead: cluster.idx (a sorted list of where each block of the index starts) is
+searched with small byte-range requests, and only the blocks for the hiring systems'
+addresses are downloaded (a few hundred KB each).
 """
 
 from __future__ import annotations
 
 import json
+import re
+import time
+import zlib
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -19,10 +27,11 @@ from typing import Any
 from urllib.parse import urlencode
 
 from jobhunt import discover
-from jobhunt.posting import PostingError, fetch_api
+from jobhunt.posting import PostingError, fetch_api, fetch_range
 
 Fetch = Callable[..., str]
 Say = Callable[[str], None]
+Ranges = Callable[..., tuple[bytes, int]]  # (url, *, start, end) -> (bytes, file size)
 
 INDEX = "https://index.commoncrawl.org"
 # What to ask the index for, per hiring system. "*.host" means every subdomain.
@@ -36,6 +45,23 @@ QUERIES: dict[str, list[str]] = {
     "cats": ["*.catsone.com"],
     "workday": ["*.myworkdayjobs.com"],
 }
+DATA = "https://data.commoncrawl.org"
+# The same queries as index keys (SURT: the host backwards, then the path).
+SURTS: dict[str, list[str]] = {
+    "greenhouse": ["io,greenhouse,boards)/", "io,greenhouse,job-boards)/"],
+    "lever": ["co,lever,jobs)/"],
+    "ashby": ["com,ashbyhq,jobs)/"],
+    "workable": ["com,workable,apply)/"],
+    "smartrecruiters": ["com,smartrecruiters,jobs)/"],
+    "paylocity": ["com,paylocity,recruiting)/recruiting/jobs/"],
+    "cats": ["com,catsone,"],
+    "workday": ["com,myworkdayjobs,"],
+}
+BLOCKS_PER_PAGE = 5  # an index server page is 5 blocks of about 3,000 addresses
+CHUNK = 65_536  # bytes of cluster.idx per request
+SCAN_LIMIT = 8_000_000  # most bytes of cluster.idx read past the start of a range
+FILE_RETRIES = 3  # the file server says "slow down" (HTTP 503) when asked a lot at once
+FILE_PAUSE = 5.0  # seconds before the first retry; 3 times longer each time
 CRAWLS = 2  # newest crawls to look in
 PAGES = 2  # index pages per query and crawl (each holds up to ~15,000 addresses)
 VERIFY = 200  # new company ids checked per run
@@ -91,6 +117,7 @@ def page_urls(fetch: Fetch, crawl: str, pattern: str, page: int) -> list[str]:
 @dataclass(slots=True)
 class SeedReport:
     crawls: list[str] = field(default_factory=list)
+    via: str = "index"  # or "files": the index server was down
     addresses: int = 0
     queued: Counter[str] = field(default_factory=Counter)  # new ids per portal
     checked: int = 0
@@ -104,7 +131,8 @@ class SeedReport:
             return ", ".join(f"{discover.PORTAL_NAMES.get(p, p)} {n}" for p, n in c.most_common())
 
         parts = [
-            f"Common Crawl ({', '.join(self.crawls) or 'no crawl'}): {self.addresses} addresses, "
+            f"Common Crawl{' files' if self.via == 'files' else ''} "
+            f"({', '.join(self.crawls) or 'no crawl'}): {self.addresses} addresses, "
             f"{sum(self.queued.values())} new company ids"
             + (f" ({per(self.queued)})" if self.queued else ""),
             f"checked {self.checked}, added {sum(self.found.values())}"
@@ -143,6 +171,184 @@ def collect(
                         urls = page_urls(fetch, crawl, pattern, page)
                     except PostingError as exc:
                         report.errors.append(f"{crawl} {pattern} page {page}: {exc}")
+                        break
+                    report.addresses += len(urls)
+                    ids = {discover.parse_ats_url(u) for u in urls} - {None}
+                    new = store.queue_seeds(sorted(i for i in ids if i and i[0] == portal))
+                    report.queued[portal] += new
+
+
+# --- the same index, read from the file server -----------------------------------------
+
+
+def file_crawls(fetch: Fetch) -> list[str]:
+    """Every crawl the file server lists, newest first."""
+    text = fetch(f"{DATA}/crawl-data/index.html")
+    return sorted(set(re.findall(r"CC-MAIN-\d{4}-\d{2}", text)), reverse=True)
+
+
+def _cluster(crawl: str) -> str:
+    return f"{DATA}/cc-index/collections/{crawl}/indexes/cluster.idx"
+
+
+def _lines_after(ranges: Ranges, url: str, pos: int) -> tuple[list[str], int]:
+    """Whole lines of cluster.idx starting after byte `pos` (or at 0), and the file size."""
+    data, size = ranges(url, start=pos, end=pos + CHUNK - 1)
+    text = data.decode("utf-8", errors="replace")
+    if pos > 0:
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+    lines = text.split("\n")
+    if pos + len(data) < size:
+        lines = lines[:-1]  # cut off by the chunk
+    return [x for x in lines if x], size
+
+
+def _key(line: str) -> str:
+    return line.split(" ", 1)[0]
+
+
+def blocks_for(ranges: Ranges, crawl: str, prefix: str) -> list[tuple[str, int, int]]:
+    """The index blocks (file, offset, length) that can hold addresses starting `prefix`:
+    found by a binary search over cluster.idx, a few dozen small requests."""
+    url = _cluster(crawl)
+    _, size = _lines_after(ranges, url, 0)
+    lo, hi = 0, size
+    while hi - lo > CHUNK:
+        mid = (lo + hi) // 2
+        got, _ = _lines_after(ranges, url, mid)
+        if got and _key(got[0]) < prefix:
+            lo = mid
+        else:
+            hi = mid
+    out: list[tuple[str, int, int]] = []
+    before: tuple[str, int, int] | None = None
+    pos, read = lo, 0
+    while pos < size and read < SCAN_LIMIT:
+        data, size = ranges(url, start=pos, end=pos + CHUNK - 1)
+        if not data:
+            break
+        last = pos + len(data) >= size
+        cut = len(data) if last else data.rfind(b"\n") + 1
+        if cut <= 0:
+            break  # a line longer than a chunk: not cluster.idx
+        rows = data[:cut].decode("utf-8", errors="replace").split("\n")
+        if pos == lo and lo > 0:
+            rows = rows[1:]  # the first line was cut at `lo`
+        done = False
+        for row in rows:
+            parts = row.split("\t")
+            if len(parts) < 4:
+                continue
+            key = _key(parts[0])
+            block = (parts[1], int(parts[2]), int(parts[3]))
+            if key < prefix:
+                before = block  # may hold the first matching addresses
+            elif key.startswith(prefix):
+                if before and not out:
+                    out.append(before)
+                out.append(block)
+            else:
+                if before and not out:
+                    out.append(before)  # all of them fit in that one block
+                done = True
+                break
+        if done:
+            break
+        pos += cut
+        read += cut
+    return out
+
+
+def spread(blocks: list[Any], n: int, week: int) -> list[Any]:
+    """n of the blocks, spread over the whole range (a different spread each week)."""
+    if len(blocks) <= n:
+        return blocks
+    step = len(blocks) / n
+    shift = week % max(1, int(step))
+    return [blocks[min(len(blocks) - 1, int(i * step) + shift)] for i in range(n)]
+
+
+def block_urls(ranges: Ranges, crawl: str, block: tuple[str, int, int], prefix: str) -> list[str]:
+    name, offset, length = block
+    url = f"{DATA}/cc-index/collections/{crawl}/indexes/{name}"
+    data, _ = ranges(url, start=offset, end=offset + length - 1)
+    try:
+        text = zlib.decompress(data, 16 + zlib.MAX_WBITS).decode("utf-8", errors="replace")
+    except zlib.error as exc:
+        raise PostingError(f"index block {name}@{offset} didn't unpack") from exc
+    out = []
+    for line in text.splitlines():
+        if not line.startswith(prefix):
+            continue
+        try:
+            got = json.loads(line.split(" ", 2)[2]).get("url")
+        except (ValueError, IndexError, AttributeError):
+            continue
+        if got:
+            out.append(str(got))
+    return out
+
+
+def patient(ranges: Ranges, pause: float | None = None) -> Ranges:
+    """ranges, waiting and trying again when the file server says "slow down" (HTTP 503 or
+    429), and pausing briefly between requests so it doesn't have to."""
+    wait = FILE_PAUSE if pause is None else pause
+
+    def get(url: str, *, start: int, end: int) -> tuple[bytes, int]:
+        for attempt in range(FILE_RETRIES + 1):
+            try:
+                got = ranges(url, start=start, end=end)
+            except PostingError as exc:
+                busy = "HTTP 503" in str(exc) or "HTTP 429" in str(exc)
+                if not busy or attempt == FILE_RETRIES:
+                    raise
+                time.sleep(wait * 3**attempt)
+                continue
+            time.sleep(wait / 50)
+            return got
+        raise AssertionError("unreachable")
+
+    return get
+
+
+def collect_files(
+    store: Any,
+    fetch: Fetch,
+    ranges: Ranges,
+    report: SeedReport,
+    *,
+    crawls: int = CRAWLS,
+    pages: int = PAGES,
+    portals: list[str] | None = None,
+    say: Say = lambda _m: None,
+    week: int | None = None,
+) -> None:
+    """collect(), reading the index files directly (the index server is down)."""
+    report.via = "files"
+    ranges = patient(ranges)
+    week = date.today().isocalendar().week if week is None else week
+    for crawl in file_crawls(fetch):
+        if len(report.crawls) >= max(1, crawls):
+            break
+        try:
+            ranges(_cluster(crawl), start=0, end=0)
+        except PostingError:  # this crawl's index isn't published yet
+            continue
+        report.crawls.append(crawl)
+        for portal in portals or list(SURTS):
+            for prefix in SURTS[portal]:
+                try:
+                    blocks = blocks_for(ranges, crawl, prefix)
+                except (PostingError, ValueError) as exc:
+                    report.errors.append(f"{crawl} {prefix}: {exc}")
+                    continue
+                chosen = spread(blocks, max(0, pages) * BLOCKS_PER_PAGE, week)
+                for n, block in enumerate(chosen, 1):
+                    say(f"Common Crawl files {crawl}: {portal} block {n} of {len(chosen)}...")
+                    try:
+                        urls = block_urls(ranges, crawl, block, prefix)
+                    except PostingError as exc:
+                        report.errors.append(f"{crawl} {prefix}: {exc}")
                         break
                     report.addresses += len(urls)
                     ids = {discover.parse_ats_url(u) for u in urls} - {None}
@@ -195,14 +401,29 @@ def seed(
     check: int = VERIFY,
     portals: list[str] | None = None,
     say: Say = lambda _m: None,
+    ranges: Ranges | None = None,
 ) -> SeedReport:
-    """Look in Common Crawl for new company job boards, then check some of them."""
+    """Look in Common Crawl for new company job boards, then check some of them. If the
+    index server doesn't answer, read the index files instead (with `ranges`; by default
+    only when `fetch` isn't given, so tests with a fake fetch never reach the network)."""
     gentle = discover.polite(fetch or fetch_index)
+    if ranges is None and fetch is None:
+        ranges = fetch_range
     report = SeedReport()
     try:
         collect(store, gentle, report, crawls=crawls, pages=pages, portals=portals, say=say)
     except (PostingError, ValueError, KeyError) as exc:
-        report.errors.append(f"Common Crawl index: {exc}")
+        if ranges is None or report.crawls:
+            report.errors.append(f"Common Crawl index: {exc}")
+        else:
+            say(f"Common Crawl's index server didn't answer ({exc}); reading its files...")
+            try:
+                collect_files(
+                    store, gentle, ranges, report,
+                    crawls=crawls, pages=pages, portals=portals, say=say,
+                )  # fmt: skip
+            except (PostingError, ValueError, KeyError) as err:
+                report.errors.append(f"Common Crawl files: {err}")
     verify(store, discover.polite(fetch or fetch_api), report, limit=check, say=say)
     store.set_meta("last_seed", datetime.now().isoformat(timespec="seconds"))
     return report

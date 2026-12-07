@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from datetime import date, timedelta
 from pathlib import Path
@@ -236,6 +237,7 @@ def test_new_company_ids_in_config(home: Path) -> None:
         ("https://apply.workable.com/j/ABC12", None),  # a short link names no company
         ("https://www.workable.com/", None),
         ("https://acme.wd1.myworkdayjobs.com/", None),  # no site: never guessed
+        ("https://acme.wd1.myworkdayjobs.com/robots.txt", None),
         ("https://devselect.catsone.com/", None),
         ("https://example.com/careers", None),
     ],
@@ -370,6 +372,86 @@ def test_seed_survives_a_broken_index(tmp_path: Path) -> None:
     report = crawl.seed(store, fetch=down, crawls=1, pages=1, check=5)
     assert report.errors and report.checked == 0
     store.close()
+
+
+class Files:
+    """A fake Common Crawl file server: cluster.idx and one cdx file of gzip blocks (3
+    addresses a block), for CC-MAIN-2026-45 only; the index server is down."""
+
+    def __init__(self) -> None:
+        keys = [f"co,aaa{n:03})/" for n in range(40)] + [f"org,zzz{n:03})/" for n in range(40)]
+        rows = [(k, f"https://x.example/{n}") for n, k in enumerate(keys)]
+        rows += [(f"com,ashbyhq,jobs)/acme{n}/job", f"https://jobs.ashbyhq.com/acme{n}/job")
+                 for n in range(6)]  # fmt: skip
+        rows.sort()
+        cdx, cluster = b"", []
+        for i in range(0, len(rows), 3):
+            text = "".join(f"{k} 20261101 {json.dumps({'url': u})}\n" for k, u in rows[i : i + 3])
+            block = gzip.compress(text.encode())
+            cluster.append(f"{rows[i][0]} 20261101\tcdx-00000.gz\t{len(cdx)}\t{len(block)}\t{i}")
+            cdx += block
+        base = f"{crawl.DATA}/cc-index/collections/CC-MAIN-2026-45/indexes"
+        self.files = {f"{base}/cluster.idx": "\n".join(cluster).encode() + b"\n",
+                      f"{base}/cdx-00000.gz": cdx}  # fmt: skip
+        self.calls = 0
+
+    def ranges(self, url: str, *, start: int, end: int) -> tuple[bytes, int]:
+        self.calls += 1
+        if url not in self.files:
+            raise PostingError("the page answered HTTP 404")
+        data = self.files[url]
+        return data[start : end + 1], len(data)
+
+    def fetch(self, url: str, data: Any = None) -> str:
+        if url.endswith("/collinfo.json"):
+            raise PostingError("couldn't reach the page (ConnectionError)")
+        if url.endswith("/crawl-data/index.html"):
+            return "<a>CC-MAIN-2026-45</a> <a>CC-MAIN-2026-49</a> <a>CC-MAIN-2026-45</a>"
+        if url.startswith("https://api.ashbyhq.com/posting-api/job-board/acme1"):
+            return json.dumps({"jobs": [{"title": "Engineer", "descriptionPlain": "x"}]})
+        raise PostingError("the page answered HTTP 404")
+
+
+def test_seed_reads_the_index_files_when_the_server_is_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(crawl, "CHUNK", 200)  # small reads, so the binary search runs
+    monkeypatch.setattr(crawl, "FILE_PAUSE", 0.0)
+    server = Files()
+    blocks = crawl.blocks_for(server.ranges, "CC-MAIN-2026-45", "com,ashbyhq,jobs)/")
+    urls = [u for b in blocks for u in crawl.block_urls(server.ranges, "CC-MAIN-2026-45", b,
+                                                         "com,ashbyhq,jobs)/")]  # fmt: skip
+    assert sorted(urls) == [f"https://jobs.ashbyhq.com/acme{n}/job" for n in range(6)]
+    assert len(blocks) <= 4 and server.calls < 40  # not the whole file
+    store = explore.ListingStore(tmp_path / "explore.db")
+    report = crawl.seed(store, fetch=server.fetch, ranges=server.ranges, crawls=1, pages=1,
+                        check=10)  # fmt: skip
+    assert report.via == "files" and report.crawls == ["CC-MAIN-2026-45"]  # 49 isn't out yet
+    assert report.queued["ashby"] == 6 and report.found["ashby"] == 1
+    assert [c["slug"] for c in store.companies()] == ["acme1"]
+    assert "Common Crawl files" in report.text()
+    store.close()
+
+
+def test_file_server_slow_down_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: list[Any] = [PostingError("the page answered HTTP 503")] * 2 + [(b"ok", 2)]
+
+    def ranges(url: str, *, start: int, end: int) -> tuple[bytes, int]:
+        got = answers.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    assert crawl.patient(ranges, pause=0)("u", start=0, end=1) == (b"ok", 2)
+    missing = crawl.patient(lambda url, **kw: (_ for _ in ()).throw(PostingError("HTTP 404")))
+    with pytest.raises(PostingError, match="404"):
+        missing("u", start=0, end=1)  # not "slow down": no retry, no wait
+
+
+def test_spread_picks_blocks_across_the_range() -> None:
+    assert crawl.spread(list(range(4)), 5, 0) == [0, 1, 2, 3]
+    assert crawl.spread(list(range(100)), 5, 0) == [0, 20, 40, 60, 80]
+    assert crawl.spread(list(range(100)), 5, 3) == [3, 23, 43, 63, 83]
 
 
 def test_time_budget_carries_over(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

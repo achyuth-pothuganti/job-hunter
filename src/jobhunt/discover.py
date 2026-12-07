@@ -179,7 +179,8 @@ def parse_ats_url(url: str) -> tuple[str, str] | None:
         if path[:2] == ["wday", "cxs"] and len(path) >= 4:
             rest = path[3:]
         site = unquote(rest[0]).lower() if rest else ""
-        if not SLUG.fullmatch(site) or site in ("wday", "job", "login"):
+        files = (".txt", ".xml", ".ico", ".json", ".js", ".css", ".png", ".html")
+        if not SLUG.fullmatch(site) or site in ("wday", "job", "login") or site.endswith(files):
             return None  # Workday site names are often plain words like "Careers"
         return "workday", f"{m.group(1)}/{m.group(2)}/{site}"
     return None

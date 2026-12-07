@@ -88,6 +88,26 @@ def fetch_api(
     return body.decode(resp.encoding or "utf-8", errors="replace")
 
 
+def fetch_range(url: str, *, start: int, end: int, timeout: float = 60) -> tuple[bytes, int]:
+    """Bytes start..end (inclusive) of a big public file, and the file's whole size."""
+    import requests
+
+    headers = {"user-agent": API_AGENT, "range": f"bytes={start}-{end}"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise PostingError(f"couldn't reach the page ({exc.__class__.__name__})") from exc
+    if resp.status_code in (401, 403, 429, 999):
+        raise PostingError(f"the site blocked the request (HTTP {resp.status_code})")
+    if resp.status_code == 416:  # asked past the end of the file
+        size = re.search(r"/(\d+)", resp.headers.get("content-range", ""))
+        return b"", int(size.group(1)) if size else start
+    if resp.status_code != 206:
+        raise PostingError(f"the page answered HTTP {resp.status_code}")
+    size = re.search(r"/(\d+)", resp.headers.get("content-range", ""))
+    return resp.content, int(size.group(1)) if size else start + len(resp.content)
+
+
 def html_to_text(html: str) -> str:
     from markdownify import markdownify
 
