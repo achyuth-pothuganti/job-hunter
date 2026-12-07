@@ -45,6 +45,9 @@ PORTAL_NAMES = {
     "ashby": "Ashby",
     "workable": "Workable",
     "smartrecruiters": "SmartRecruiters",
+    "paylocity": "Paylocity",
+    "cats": "CATS",
+    "workday": "Workday",
 }
 
 # --- being polite to the hiring systems ----------------------------------------------

@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 from jobhunt import (
     claude_mcp,
     config,
+    crawl,
     daily,
     discover,
     explore,
@@ -372,6 +373,10 @@ class Board:
                     return self.add_company(body)
                 case "POST", ["companies", "remove"]:
                     return self.remove_company(body)
+                case "DELETE", ["companies"]:
+                    return self.remove_company(body)
+                case "POST", ["companies", "seed"]:
+                    return self.find_more_companies(body)
         raise HttpError(HTTPStatus.NOT_FOUND, "No such action.")
 
     def _job(self, job_id: str) -> Job:
@@ -647,9 +652,11 @@ class Board:
     # --- company career pages that Explore reads ---------------------------------------
 
     def companies_state(self) -> dict[str, Any]:
-        rows = {f"{r['portal']}:{r['slug']}": r for r in self.listings.companies()}
+        """Every company career page Explore knows: config ones, active and inactive."""
+        rows = {f"{r['portal']}:{r['slug']}": r for r in self.listings.companies(inactive=True)}
+        entries = list(dict.fromkeys([*self.cfg.companies, *rows]))
         out = []
-        for entry in explore.watched_boards(self.cfg, self.listings):
+        for entry in entries:
             portal, slug = entry.split(":", 1)
             r = rows.get(entry, {})
             out.append(
@@ -662,13 +669,44 @@ class Board:
                     "added": r.get("added", ""),
                     "checked": r.get("checked", ""),
                     "jobs": r.get("jobs"),
+                    "status": r.get("status", "active"),
+                    "misses": r.get("misses", 0),
                 }
             )
-        out.sort(key=lambda c: c["name"].lower())
-        return {"companies": out, "portals": discover.PORTAL_NAMES}
+        out.sort(key=lambda c: (c["status"] != "active", c["name"].lower()))
+        return {
+            "companies": out,
+            "active": sum(1 for c in out if c["status"] == "active"),
+            "queued": self.listings.pending_seeds_count(),
+            "last_seed": self.listings.get_meta("last_seed") or "",
+            "portals": discover.PORTAL_NAMES,
+        }
+
+    def find_more_companies(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Look in Common Crawl for more company job boards (a background task)."""
+        fetch = self._fetch
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append(
+                "Looking in Common Crawl's public index for company job boards, then checking "
+                "a few hundred of them (several minutes; no AI, nothing logs in)."
+            )
+            report = crawl.seed(
+                self.listings,
+                fetch=fetch,
+                crawls=int(body.get("crawls") or 1),
+                pages=int(body.get("pages") or 1),
+                check=int(body.get("check") or 200),
+                say=task.messages.append,
+            )
+            task.messages.append(report.text())
+            task.messages += [f"Note: {e}" for e in report.errors[:3]]
+            return {"companies": True, "found": sum(report.found.values())}
+
+        return self._start("Find more company career pages", work)
 
     def add_company(self, body: dict[str, Any]) -> dict[str, Any]:
-        text = str(body.get("text") or "").strip()[:500]
+        text = str(body.get("url") or body.get("text") or "").strip()[:500]
         if not text:
             raise HttpError(HTTPStatus.BAD_REQUEST, "Paste a careers link or type a company name.")
         fetch = self._fetch or explore._fetch_big
@@ -1042,7 +1080,10 @@ def make_handler(board: Board, port: int) -> type[BaseHTTPRequestHandler]:
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
-        def do_POST(self) -> None:
+        def do_DELETE(self) -> None:
+            self.do_POST(method="DELETE")
+
+        def do_POST(self, method: str = "POST") -> None:
             if not self._guard():
                 return
             path = urlsplit(self.path).path
@@ -1061,7 +1102,7 @@ def make_handler(board: Board, port: int) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": "Bad JSON."})
                 return
-            self._api("POST", path, body if isinstance(body, dict) else {})
+            self._api(method, path, body if isinstance(body, dict) else {})
 
         def _api(self, method: str, path: str, body: dict[str, Any]) -> None:
             if not secrets.compare_digest(self.headers.get("X-Jobhunt-Key", ""), board.token):

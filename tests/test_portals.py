@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
+from test_web import board  # noqa: F401  (fixture)
 
 from jobhunt import config, crawl, discover, explore, sources
 from jobhunt.posting import PostingError
@@ -287,7 +288,7 @@ def test_inactive_after_three_failed_runs(tmp_path: Path) -> None:
 
 def test_company_page_beats_a_job_board_copy(tmp_path: Path) -> None:
     store = explore.ListingStore(tmp_path / "explore.db")
-    board = explore._finish(
+    copy = explore._finish(
         explore.Listing(url="https://www.dice.com/job-detail/1", source="dice",
                         title="Python Developer", company="Acme", description="short")
     )  # fmt: skip
@@ -295,7 +296,7 @@ def test_company_page_beats_a_job_board_copy(tmp_path: Path) -> None:
         explore.Listing(url="https://boards.greenhouse.io/acme/jobs/7", source="portals",
                         title="Python Developer", company="Acme", description="the full text")
     )  # fmt: skip
-    assert store.save([board]) == (1, 0)
+    assert store.save([copy]) == (1, 0)
     assert store.save([own]) == (0, 1)
     [row] = store.rows()
     assert row["url"] == "https://boards.greenhouse.io/acme/jobs/7" and row["source"] == "portals"
@@ -412,3 +413,18 @@ def test_companies_cli(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["companies", "remove", "https://devselect.catsone.com/careers/25605"]) == 0
     assert "Removed cats:devselect/25605" in capsys.readouterr().out
     assert cli.main(["companies", "remove", "lever:nobody"]) != 0
+
+
+def test_board_companies_api(board: Any) -> None:  # noqa: F811
+    b, c, _ = board
+    b._fetch = Index()
+    c.post("/api/companies/seed", {"crawls": 1, "pages": 3, "check": 10})
+    b.tasks.wait()
+    assert b.tasks.current.state == "done", b.tasks.current.messages
+    assert "Common Crawl" in b.tasks.current.messages[-1]
+    state = c.get("/api/companies")
+    slugs = {x["slug"]: x for x in state["companies"]}
+    assert set(slugs) == {"acme0", "acme3"} and state["active"] == 2 and state["last_seed"]
+    assert slugs["acme0"]["portal_name"] == "Ashby" and slugs["acme0"]["via"] == "crawl"
+    status, left, _ = c.call("DELETE", "/api/companies", {"portal": "ashby", "slug": "acme0"})
+    assert status == 200 and [x["slug"] for x in left["companies"]] == ["acme3"]

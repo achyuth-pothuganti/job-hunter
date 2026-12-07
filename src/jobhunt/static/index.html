@@ -72,8 +72,7 @@
       <label class="toggle"><input type="checkbox" id="ex-hide-board"> Hide jobs on my board <span class="n muted" id="n-hide_board"></span></label>
       <h3>Sources</h3>
       <div class="ex-opts" id="ex-sources"></div>
-      <div class="ex-co muted"><span id="ex-co-text">Company career pages</span>
-        <button class="ghost small" id="ex-co-manage">Manage…</button></div>
+      <button class="secondary small ex-co" id="ex-co-manage" type="button">Companies</button>
       <h3>Company</h3>
       <input id="ex-company" type="text" placeholder="Company name" aria-label="Company" autocomplete="off">
       <div class="ex-top-co" id="ex-top-co"></div>
@@ -168,14 +167,19 @@
   <dialog id="dlg-companies">
     <div class="dlg wide">
       <h2>Company career pages</h2>
-      <p class="muted">Explore reads each of these companies' whole job board (Greenhouse, Lever,
-        Ashby, Workable, SmartRecruiters) on every refresh and keeps the software roles. Each
-        refresh also looks for new ones: links in listings, and up to 60 company names from
-        Explore and your board, matched by the company's own name.</p>
+      <p class="muted">Explore reads the whole public job list of every company here (Greenhouse,
+        Lever, Ashby, Workable, SmartRecruiters, Paylocity, CATS, Workday) on each refresh. New ones
+        are found by themselves: links in listings and on your board, company names, and Common
+        Crawl. Nothing logs in anywhere and nothing applies for you.</p>
       <form class="note-row" id="co-form">
-        <input id="co-text" placeholder="Careers link, job link or company name" aria-label="Careers link or company name" autocomplete="off" spellcheck="false">
-        <button class="primary" type="submit">Add</button>
+        <input id="co-text" placeholder="Career page link (any job board link works), or a company name" aria-label="Career page link or company name" autocomplete="off" spellcheck="false">
+        <button class="primary" type="submit">Add career page link</button>
       </form>
+      <div class="co-tools">
+        <input id="co-search" type="search" placeholder="Search companies…" aria-label="Search companies" autocomplete="off">
+        <button class="secondary" id="co-seed" type="button">Find more (Common Crawl)</button>
+      </div>
+      <p class="muted" id="co-summary"></p>
       <p class="muted" id="co-status" aria-live="polite"></p>
       <div id="co-list" class="co-list"></div>
       <div class="dlg-actions">

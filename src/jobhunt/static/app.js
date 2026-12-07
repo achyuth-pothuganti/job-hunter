@@ -39,10 +39,10 @@ const $ = (id) => document.getElementById(id);
 const put = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== false && k !== null && k !== undefined && k !== ""));
 
 // --- API -----------------------------------------------------------------------------
-async function api(path, body) {
+async function api(path, body, method = "POST") {
   const opts = { headers: { "X-Jobhunt-Key": KEY } };
   if (body !== undefined) {
-    opts.method = "POST";
+    opts.method = method;
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
@@ -96,6 +96,9 @@ function schedulePoll() {
   clearTimeout(pollTimer);
   const running = state.task && state.task.state === "running";
   pollTimer = setTimeout(refresh, running ? 1200 : 20000);
+  if (running && $("dlg-companies").open) { // live progress where you can see it
+    $("co-status").textContent = state.task.messages.slice(-1).join("");
+  }
   // When a task finishes, refresh the open drawer and say so once.
   if (state.task && state.task.state !== "running" && lastTaskSeen === state.task.id) {
     lastTaskSeen = null;
@@ -1038,8 +1041,7 @@ async function loadExplore() {
   sort.querySelector('option[value="match"]').disabled = !d.has_resume;
   if (!savedFilters().sort) sort.value = d.has_resume ? "match" : "newest";
   if (sort.value === "match" && !d.has_resume) sort.value = "newest";
-  const n = d.companies_watched || 0;
-  $("ex-co-text").textContent = `Company career pages: ${n} watched`;
+  $("ex-co-manage").textContent = `Companies (${(d.companies_watched || 0).toLocaleString()})`;
   renderAdzuna();
   searchExplore(true);
 }
@@ -1296,43 +1298,69 @@ $("dlg-adzuna").addEventListener("close", async () => {
 });
 
 // --- company career pages -------------------------------------------------------------
-const VIA = { config: "in config.yaml", you: "added by you", link: "found from a link", name: "found by name" };
+const VIA = { config: "in config.yaml", you: "added by you", link: "found from a link", name: "found by name", crawl: "found in Common Crawl" };
+let companies = null;
 
 async function loadCompanies() {
   const d = await attempt(() => api("companies"));
   if (!d) return;
+  companies = d;
+  const inactive = d.companies.length - d.active;
+  $("co-summary").textContent = [
+    `${d.active.toLocaleString()} active`,
+    inactive && `${inactive} inactive (3 failed runs in a row)`,
+    d.queued && `${d.queued.toLocaleString()} found in Common Crawl, waiting to be checked`,
+    d.last_seed && `Common Crawl last looked ${d.last_seed.replace("T", " ").slice(0, 16)}`,
+  ].filter(Boolean).join(" · ");
+  renderCompanies();
+}
+
+function renderCompanies() {
+  const d = companies;
+  if (!d) return;
+  const q = $("co-search").value.trim().toLowerCase();
+  const rows = d.companies.filter((c) => !q || `${c.name} ${c.slug} ${c.portal_name}`.toLowerCase().includes(q));
   const list = $("co-list");
-  if (!d.companies.length) {
-    list.replaceChildren(h("p", { class: "muted", text: "None yet. Refresh Explore to look for some, or add one above." }));
+  if (!rows.length) {
+    list.replaceChildren(h("p", { class: "muted", text: d.companies.length ? "No company matches that." : "None yet. Refresh Explore or click Find more to look for some, or add one above." }));
     return;
   }
-  list.replaceChildren(...d.companies.map((c) => h("div", { class: "co-row" },
+  const shown = rows.slice(0, 300);
+  list.replaceChildren(...shown.map((c) => h("div", { class: "co-row" },
     h("div", { class: "co-name" },
       h("b", { text: c.name }),
+      c.status !== "active" && h("span", { class: "chip warn", text: "inactive" }),
       h("div", { class: "muted", text: [
         `${c.portal_name}: ${c.slug}`,
         VIA[c.via] || c.via,
-        c.jobs === null || c.jobs === undefined ? (c.checked ? "couldn't read last time" : "not read yet") : `${c.jobs} open jobs`,
+        c.checked ? `checked ${c.checked.replace("T", " ").slice(0, 16)}` : "not checked yet",
+        c.jobs === null || c.jobs === undefined ? (c.checked ? "couldn't read last time" : "") : `${c.jobs} jobs found`,
       ].filter(Boolean).join(" · ") })),
     c.via === "config"
       ? h("span", { class: "muted", text: "edit config.yaml" })
       : h("button", { class: "ghost small", onclick: () => removeCompany(c), text: "Remove" }),
-  )));
+  )), rows.length > shown.length ? h("p", { class: "muted", text: `…and ${rows.length - shown.length} more: search to narrow it down.` }) : "");
 }
 
 async function removeCompany(c) {
-  const r = await attempt(() => api("companies/remove", { portal: c.portal, slug: c.slug }));
+  const r = await attempt(() => api("companies", { portal: c.portal, slug: c.slug }, "DELETE"));
   if (r) { toast(`${c.name} removed (it won't be added back automatically)`); loadCompanies(); loadExplore(); }
 }
 
 $("ex-co-manage").addEventListener("click", () => { $("co-status").textContent = ""; loadCompanies(); $("dlg-companies").showModal(); });
 $("co-close").addEventListener("click", () => $("dlg-companies").close());
+$("co-search").addEventListener("input", renderCompanies);
+$("co-seed").addEventListener("click", async () => {
+  $("co-status").textContent = "Starting…";
+  const t = await runTask("companies/seed", { crawls: 1, pages: 1, check: 200 });
+  if (!t) $("co-status").textContent = "";
+});
 $("co-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = $("co-text").value.trim();
-  if (!text) return;
+  const url = $("co-text").value.trim();
+  if (!url) return;
   $("co-status").textContent = "Looking (a few seconds)…";
-  const t = await runTask("companies", { text });
+  const t = await runTask("companies", { url });
   if (!t) $("co-status").textContent = "";
   else $("co-text").value = "";
 });
