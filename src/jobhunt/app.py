@@ -36,11 +36,18 @@ class RunSummary:
 
 class App:
     def __init__(
-        self, cfg: Config, ask: Ask, *, scrape: Scraper | None = None, say: Say = print
+        self,
+        cfg: Config,
+        ask: Ask,
+        *,
+        scrape: Scraper | None = None,
+        fetch: Callable[[str], str] | None = None,
+        say: Say = print,
     ) -> None:
         self.cfg = cfg
         self.ask = ask
         self.scrape = scrape
+        self.fetch = fetch  # web requests for Dice and career pages (None: the real web)
         self.say = say
         self.store = JobStore(cfg.db_path)
         self._master: dict[str, Any] | None = None
@@ -71,7 +78,9 @@ class App:
 
     def find(self, summary: RunSummary) -> None:
         self.say("Searching job sites (this takes a few minutes)...")
-        report = find_jobs(self.cfg, self.scrape)
+        report = find_jobs(
+            self.cfg, self.scrape, fetch=self.fetch, known=self.store.has_url, say=self.say
+        )
         summary.search = report
         for job in report.kept:
             if self.store.add(job) is not None:

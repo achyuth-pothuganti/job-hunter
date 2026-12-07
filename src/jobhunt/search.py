@@ -161,18 +161,59 @@ def _jobspy_messages(into: list[str], label: str) -> Iterator[None]:
         logger.propagate = old_propagate
 
 
-def find_jobs(cfg: Config, scrape: Scraper | None = None) -> SearchReport:
+def find_jobs(
+    cfg: Config,
+    scrape: Scraper | None = None,
+    *,
+    fetch: Callable[[str], str] | None = None,
+    known: Callable[[str], bool] = lambda _u: False,
+    say: Callable[[str], None] = lambda _m: None,
+) -> SearchReport:
+    """Search every source in your settings. `fetch` replaces web requests in tests."""
+    from jobhunt import sources
+
+    report = SearchReport()
+    jobspy_sites = [s for s in cfg.sites if s != "dice"]
+    if jobspy_sites:
+        say(f"Searching {', '.join(jobspy_sites)}...")
+        _search_jobspy(cfg, jobspy_sites, scrape, report)
+    extra = {"fetch": fetch} if fetch else {}
+    if "dice" in cfg.sites:
+        say("Searching Dice...")
+        for job, label in sources.dice_jobs(cfg, report.errors, known=known, **extra):
+            _keep_or_drop(job, label, None, cfg, report)
+    if cfg.companies:
+        say(f"Checking {len(cfg.companies)} company career pages...")
+        for job, label in sources.portal_jobs(cfg, report.errors, known=known, **extra):
+            _keep_or_drop(job, label, None, cfg, report)
+    return report
+
+
+def _keep_or_drop(
+    job: Job, label: str, yearly: float | None, cfg: Config, report: SearchReport
+) -> None:
+    report.found += 1
+    job.search = label
+    reason = drop_reason(job, yearly, cfg)
+    if reason:
+        report.dropped[reason] = report.dropped.get(reason, 0) + 1
+    else:
+        report.kept.append(job)
+
+
+def _search_jobspy(
+    cfg: Config, sites: list[str], scrape: Scraper | None, report: SearchReport
+) -> None:
     if scrape is None:
         from jobspy import scrape_jobs as scrape  # slow import; only when searching
 
-    report = SearchReport()
     for term in cfg.search_terms:
         for place in cfg.locations:
             label = f"{term} / {place}"
             try:
                 with _jobspy_messages(report.errors, label):
                     frame = scrape(
-                        site_name=cfg.sites,
+                        site_name=sites,
                         search_term=term,
                         location=place,
                         is_remote=cfg.remote_only,
@@ -190,14 +231,8 @@ def find_jobs(cfg: Config, scrape: Scraper | None = None) -> SearchReport:
                 report.errors.append(f"{label}: {exc}")
                 continue
             for row in _rows(frame):
-                report.found += 1
                 job, yearly = row_to_job(row, label)
-                reason = drop_reason(job, yearly, cfg)
-                if reason:
-                    report.dropped[reason] = report.dropped.get(reason, 0) + 1
-                else:
-                    report.kept.append(job)
-    return report
+                _keep_or_drop(job, label, yearly, cfg, report)
 
 
 def _rows(frame: Any) -> Iterable[Mapping[str, Any]]:

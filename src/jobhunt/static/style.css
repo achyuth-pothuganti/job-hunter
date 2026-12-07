@@ -216,3 +216,9 @@ dialog::backdrop { background: rgba(10, 15, 25, .35); }
 
 .load-error { grid-column: 1 / -1; margin: 40px auto; max-width: 560px; padding: 18px 20px;
   border-radius: 10px; border: 1px solid #c0392b; display: grid; gap: 6px; }
+
+.bm-box { margin-top: 14px; padding: 12px 14px; border: 1px dashed var(--line, #8884); border-radius: 10px; }
+.bm-box p { margin: 6px 0 10px; font-size: 12.5px; }
+.bookmarklet { display: inline-block; padding: 6px 12px; border-radius: 8px; font-weight: 600;
+  background: var(--accent, #4a5bd6); color: #fff; text-decoration: none; cursor: grab; }
+#add-from { font-weight: 600; }

@@ -42,7 +42,7 @@ class PostingError(Exception):
 Fetch = Callable[[str], str]  # url -> html
 
 
-def fetch_html(url: str) -> str:
+def fetch_html(url: str, limit: int = MAX_BYTES) -> str:
     import requests
 
     try:
@@ -58,7 +58,7 @@ def fetch_html(url: str) -> str:
         raise PostingError(f"the site blocked the request (HTTP {resp.status_code})")
     if resp.status_code != 200:
         raise PostingError(f"the page answered HTTP {resp.status_code}")
-    body = resp.raw.read(MAX_BYTES, decode_content=True)
+    body = resp.raw.read(limit, decode_content=True)
     return body.decode(resp.encoding or "utf-8", errors="replace")
 
 

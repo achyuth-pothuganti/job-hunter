@@ -209,6 +209,9 @@ class JobStore:
         )
         return _to_job(rows[0]) if rows else None
 
+    def has_url(self, url: str) -> bool:
+        return bool(self._query("SELECT 1 FROM jobs WHERE url = ? LIMIT 1", (normalize_url(url),)))
+
     def get(self, job_id: int) -> Job | None:
         rows = self._query("SELECT * FROM jobs WHERE id = ?", (job_id,))
         return _to_job(rows[0]) if rows else None

@@ -415,7 +415,32 @@ async function showResume() {
 }
 
 // --- wiring --------------------------------------------------------------------------
-$("btn-add").addEventListener("click", () => { $("add-link").value = ""; $("add-text").value = ""; $("dlg-add").showModal(); });
+function openAdd(link = "", text = "", from = "") {
+  $("add-link").value = link;
+  $("add-text").value = text;
+  $("add-from").hidden = !from;
+  $("add-from").textContent = from ? `Sent from: ${from}` : "";
+  if (!$("dlg-add").open) $("dlg-add").showModal();
+}
+$("btn-add").addEventListener("click", () => openAdd());
+
+// The "Send to Job Hunter" bookmark opens this page with the job in the address (#add=...).
+// It only fills in the form: nothing is added until you press "Add and score".
+const BOOKMARKLET = `javascript:(()=>{const s=String(getSelection()).trim();const x=(s.length>200?s:document.body.innerText).slice(0,12000);const w=window.open('${location.origin}/#add='+encodeURIComponent(JSON.stringify({u:location.href,t:document.title,x})),'jobhunt');if(!w)alert('Job Hunter: allow pop-ups for this site, then click again.');})()`;
+$("bookmarklet").href = BOOKMARKLET;
+$("bookmarklet").addEventListener("click", (e) => { e.preventDefault(); toast("Drag the button to your bookmarks bar, then click it on a job page"); });
+
+function takeSentJob() {
+  if (!location.hash.startsWith("#add=")) return;
+  let sent = null;
+  try { sent = JSON.parse(decodeURIComponent(location.hash.slice(5))); } catch { sent = null; }
+  history.replaceState(null, "", location.pathname);
+  if (!sent || typeof sent !== "object") return;
+  const link = /^https?:\/\//.test(sent.u || "") ? String(sent.u) : "";
+  openAdd(link, String(sent.x || "").trim(), String(sent.t || link).slice(0, 200));
+}
+window.addEventListener("hashchange", takeSentJob);
+takeSentJob();
 $("dlg-add").addEventListener("close", () => {
   if ($("dlg-add").returnValue !== "ok") return;
   const link = $("add-link").value.trim();

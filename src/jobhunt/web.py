@@ -235,6 +235,7 @@ class Board:
         reader_factory: Callable[[Ask], Reader] = Reader,
         reveal: Callable[[str], None] | None = None,
         scrape: Scraper | None = None,
+        fetch: Callable[[str], str] | None = None,
     ) -> None:
         self.cfg = cfg
         self.token = _board_key(cfg.root)
@@ -242,13 +243,15 @@ class Board:
         self._reader_factory = reader_factory
         self._reveal = reveal or _reveal_in_finder
         self._scrape = scrape
-        self.app = App(cfg, ask_factory(), scrape=scrape, say=lambda _m: None)
+        self._fetch = fetch
+        self.app = App(cfg, ask_factory(), scrape=scrape, fetch=fetch, say=lambda _m: None)
         self._lock = threading.RLock()  # the board's own App: one request at a time
         self.tasks = Tasks(self._task_app)
 
     def _task_app(self) -> tuple[App, ClaudeCLI | None]:
         ask = self._ask_factory()
-        return App(self.cfg, ask, scrape=self._scrape), ask if isinstance(ask, ClaudeCLI) else None
+        app = App(self.cfg, ask, scrape=self._scrape, fetch=self._fetch)
+        return app, ask if isinstance(ask, ClaudeCLI) else None
 
     def close(self) -> None:
         self.app.close()

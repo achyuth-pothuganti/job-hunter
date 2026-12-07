@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field, fields
 from importlib import resources
 from pathlib import Path
@@ -24,6 +25,8 @@ class Config:
     country: str = "usa"
     hours_old: int = 72
     results_per_search: int = 25
+    companies: list[str] = field(default_factory=list)  # e.g. "greenhouse:gitlab"
+    company_keywords: list[str] = field(default_factory=list)
     exclude_title_words: list[str] = field(default_factory=list)
     exclude_companies: list[str] = field(default_factory=list)
     min_salary: float = 0
@@ -95,6 +98,15 @@ def load(root: Path | None = None) -> Config:
     cfg.job_type = (cfg.job_type or "").strip().lower().replace("-", "").replace(" ", "")
     if cfg.apply_on not in ("all", "required"):
         raise ConfigError("apply_on must be 'all' or 'required'")
+    cfg.companies = [str(c).strip().lower() for c in cfg.companies or []]
+    for entry in cfg.companies:
+        portal, _, slug = entry.partition(":")
+        valid_slug = re.fullmatch(r"[a-z0-9_.-]+", slug)
+        if portal not in ("greenhouse", "lever", "ashby") or not valid_slug:
+            raise ConfigError(
+                f"companies: '{entry}' should look like greenhouse:gitlab, lever:name or "
+                "ashby:name (the name from the company's job-board link)"
+            )
     if cfg.job_type not in JOB_TYPES:
         raise ConfigError(
             f"job_type must be one of: {', '.join(t or '(empty)' for t in JOB_TYPES)}"

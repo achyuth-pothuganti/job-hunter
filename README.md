@@ -5,7 +5,7 @@ checks it the way an ATS would, and tracks every application in a spreadsheet.
 **You press Submit**: nothing is ever sent for you.
 
 ```
-jobhunt run   →  search Indeed/LinkedIn  →  drop bad fits  →  Claude scores each job 0-100
+jobhunt run   →  search Indeed/Glassdoor/Dice + company career pages  →  drop bad fits  →  Claude scores each job 0-100
               →  tailors your resume for the best ones  →  ATS keyword check  →  Job Tracker.xlsx
 jobhunt apply 12  →  opens the job page + your tailored resume  →  you submit  →  marked "applied" with today's date
 ```
@@ -39,6 +39,10 @@ Offer** (and Closed). Drag a card to change its status. Click one for the detail
 - **Tailor / Re-tailor**, **Apply…** (opens the posting and shows your resume in Finder;
   you submit, then confirm), recruiter contact, notes, the tailored resume and the posting
 - **+ Add job**: paste a Dice, LinkedIn or careers-page link (or the description)
+- **Send to Job Hunter** (in the + Add job window): drag it to your bookmarks bar. On any job
+  page (LinkedIn, ZipRecruiter, Indeed, a company site) click it and the job opens on the
+  board, filled in; nothing is added until you press *Add and score*. On a page listing many
+  jobs, select the one job's description first
 - **Find jobs**: runs the search in the background with live progress
 
 It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.
@@ -65,7 +69,9 @@ It listens on 127.0.0.1 only, and its API needs a key that only the page it serv
 | `remote_only: true` | Keep only clearly remote jobs (anything saying hybrid/on-site is dropped) |
 | `job_type: contract` | Keep only contracts (C2C, W2 contract, 1099, contract-to-hire) |
 | `min_ats_to_apply: 97` | Nothing can be marked applied (board or terminal) below this ATS match |
-| `sites: [indeed, glassdoor]` | Both filter remote + contract themselves. LinkedIn can't (add LinkedIn jobs by link), ZipRecruiter blocks automated searches |
+| `sites: [indeed, glassdoor, dice]` | All three filter remote + contract themselves. LinkedIn can't and ZipRecruiter blocks automated searches: use the Send to Job Hunter button there |
+| `companies: [greenhouse:gitlab, lever:acme, ashby:acme]` | Company career pages checked on every search, through Greenhouse, Lever and Ashby's free public job feeds. The name is the one in the company's job-board link |
+| `company_keywords: [python]` | Only career-page jobs mentioning one of these are scored (default: the specific words in your search terms) |
 | `max_tailor_per_run: 0` | Score only; tailor the ones you pick |
 
 ## Files (all in `~/JobHunt`, readable only by you)
