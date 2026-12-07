@@ -415,18 +415,75 @@ async function showResume() {
 }
 
 // --- wiring --------------------------------------------------------------------------
+let sentHints = new Map(); // job link -> its card's text, when sent from a results page
+
 function openAdd(link = "", text = "", from = "") {
   $("add-link").value = link;
   $("add-text").value = text;
   $("add-from").hidden = !from;
-  $("add-from").textContent = from ? `Sent from: ${from}` : "";
+  $("add-from").textContent = from;
   if (!$("dlg-add").open) $("dlg-add").showModal();
 }
-$("btn-add").addEventListener("click", () => openAdd());
+$("btn-add").addEventListener("click", () => { sentHints = new Map(); openAdd(); });
 
-// The "Send to Job Hunter" bookmark opens this page with the job in the address (#add=...).
-// It only fills in the form: nothing is added until you press "Add and score".
-const BOOKMARKLET = `javascript:(()=>{const s=String(getSelection()).trim();const x=(s.length>200?s:document.body.innerText).slice(0,12000);const w=window.open('${location.origin}/#add='+encodeURIComponent(JSON.stringify({u:location.href,t:document.title,x})),'jobhunt');if(!w)alert('Job Hunter: allow pop-ups for this site, then click again.');})()`;
+// Job links in any text: LinkedIn (any of its link shapes) and Dice. Mirrors posting.job_links.
+function jobLinks(text) {
+  const out = [];
+  const re = /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/(?:comm\/)?jobs\/view\/(?:[^\s"'<>/?]*?-)?(\d{6,})|https?:\/\/www\.dice\.com\/job-detail\/[0-9a-f-]{36}/gi;
+  for (const m of String(text).matchAll(re)) {
+    const url = m[1] ? `https://www.linkedin.com/jobs/view/${m[1]}` : m[0];
+    if (!out.includes(url)) out.push(url);
+  }
+  return out;
+}
+
+// Pasting an email (LinkedIn job alert) keeps only its text, so read the links from the
+// pasted HTML instead and list them, one per line.
+$("add-text").addEventListener("paste", (e) => {
+  const html = e.clipboardData && e.clipboardData.getData("text/html");
+  const plain = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+  const links = jobLinks(`${html || ""}\n${plain}`);
+  if (links.length < 2) return;
+  e.preventDefault();
+  sentHints = new Map();
+  $("add-text").value = links.join("\n");
+  $("add-from").hidden = false;
+  $("add-from").textContent = `Found ${links.length} job links in what you pasted. Your rules (remote, contract, titles) are checked before anything is scored.`;
+});
+
+// The "Send to Job Hunter" bookmark. On a job page it sends that job; on a results page
+// (LinkedIn search, a LinkedIn alert email in Gmail, Dice search) it sends every job
+// listed there. It only reads the page you're looking at, and it only fills in the form
+// here: nothing is added until you press "Add and score".
+function sendToJobHunter(origin) {
+  const single = /\/jobs\/view\/|\/job-detail\//.test(location.pathname);
+  const jobs = new Map();
+  const add = (url, el) => {
+    if (!jobs.has(url)) jobs.set(url, ((el && el.innerText) || "").replace(/\s+/g, " ").slice(0, 250));
+  };
+  if (!single) {
+    for (const el of document.querySelectorAll("[data-occludable-job-id],[data-job-id]")) {
+      const id = el.getAttribute("data-occludable-job-id") || el.getAttribute("data-job-id");
+      if (/^\d{6,}$/.test(id || "")) add("https://www.linkedin.com/jobs/view/" + id, el);
+    }
+    for (const a of document.querySelectorAll("a[href]")) {
+      const li = a.href.match(/linkedin\.com\/(?:comm\/)?jobs\/view\/(?:[^/?]*?-)?(\d{6,})/);
+      if (li) add("https://www.linkedin.com/jobs/view/" + li[1], a.closest("li") || a);
+      const dice = a.href.match(/https:\/\/www\.dice\.com\/job-detail\/[0-9a-f-]{36}/);
+      if (dice) add(dice[0], a.closest("li, article, [data-testid]") || a);
+    }
+  }
+  let data;
+  if (jobs.size >= 2) {
+    data = { t: document.title, jobs: [...jobs].slice(0, 100).map(([u, h]) => ({ u, h })) };
+  } else {
+    const sel = String(getSelection()).trim();
+    data = { u: location.href, t: document.title, x: (sel.length > 200 ? sel : document.body.innerText).slice(0, 12000) };
+  }
+  const w = window.open(origin + "/#add=" + encodeURIComponent(JSON.stringify(data)), "jobhunt");
+  if (!w) alert("Job Hunter: allow pop-ups for this site, then click again.");
+}
+const BOOKMARKLET = "javascript:" + encodeURIComponent(`(${sendToJobHunter.toString()})(${JSON.stringify(location.origin)})`);
 $("bookmarklet").href = BOOKMARKLET;
 $("bookmarklet").addEventListener("click", (e) => { e.preventDefault(); toast("Drag the button to your bookmarks bar, then click it on a job page"); });
 
@@ -436,8 +493,19 @@ function takeSentJob() {
   try { sent = JSON.parse(decodeURIComponent(location.hash.slice(5))); } catch { sent = null; }
   history.replaceState(null, "", location.pathname);
   if (!sent || typeof sent !== "object") return;
+  const title = String(sent.t || "").slice(0, 200);
+  sentHints = new Map();
+  if (Array.isArray(sent.jobs)) {
+    const links = [];
+    for (const j of sent.jobs) {
+      const [url] = jobLinks(j && j.u);
+      if (url && !links.includes(url)) { links.push(url); sentHints.set(url, String(j.h || "").slice(0, 300)); }
+    }
+    openAdd("", links.join("\n"), `${links.length} jobs sent from: ${title}. Your rules (remote, contract, titles) are checked before anything is scored; about a minute per 25 jobs.`);
+    return;
+  }
   const link = /^https?:\/\//.test(sent.u || "") ? String(sent.u) : "";
-  openAdd(link, String(sent.x || "").trim(), String(sent.t || link).slice(0, 200));
+  openAdd(link, String(sent.x || "").trim(), title ? `Sent from: ${title}` : "");
 }
 window.addEventListener("hashchange", takeSentJob);
 takeSentJob();
@@ -446,6 +514,12 @@ $("dlg-add").addEventListener("close", () => {
   const link = $("add-link").value.trim();
   const text = $("add-text").value.trim();
   if (!link && !text) { toast("Paste a job link or a description", true); return; }
+  const many = link ? [] : jobLinks(text);
+  // Many links (and little else) in the box: add them all.
+  if (many.length >= 2 && text.replace(/\s+/g, "").length < many.join("").length * 3) {
+    runTask("add", { links: many.map((url) => ({ url, hint: sentHints.get(url) || "" })), source: $("add-from").textContent.startsWith("Found") ? "pasted links" : "sent from a page" });
+    return;
+  }
   runTask("add", { link, text });
 });
 $("btn-run").addEventListener("click", async () => {

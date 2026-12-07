@@ -43,7 +43,8 @@
       <h2>Add a job you found</h2>
       <p class="muted" id="add-from" hidden></p>
       <p class="muted">Paste a link from Dice, LinkedIn or a company careers page. If the page
-        can't be read (LinkedIn often needs sign-in), also paste the job description.</p>
+        can't be read, also paste the job description. To add many at once, paste a LinkedIn
+        job-alert email into the description box: its job links are picked out.</p>
       <label>Job link <input id="add-link" type="url" placeholder="https://www.dice.com/job-detail/…"></label>
       <label>Job description (optional)
         <textarea id="add-text" rows="8" placeholder="Paste the whole posting here if the link can't be read"></textarea>
@@ -51,9 +52,16 @@
       <div class="bm-box">
         <b>Faster: the Send to Job Hunter button</b>
         <p class="muted">Drag this button to your browser's bookmarks bar (Safari: View → Show
-          Favorites Bar first). Then, on any job page (LinkedIn, ZipRecruiter, Indeed, a company
-          site), click it: the job opens here, ready to add. On a page that lists many jobs,
-          select the one job's description first.</p>
+          Favorites Bar first). Then click it on:</p>
+        <ul class="muted bm-list">
+          <li><b>A LinkedIn search results page</b> (or a LinkedIn alert email open in Gmail, or a
+            Dice search): every job listed there is sent, about 25 per page. For more, go to
+            the next page and click again.</li>
+          <li><b>One job's page</b> (LinkedIn, ZipRecruiter, Indeed, a company site): that job is
+            sent. On ZipRecruiter, select the job's description first.</li>
+        </ul>
+        <p class="muted">The job(s) open here ready to add; nothing is added until you press
+          <i>Add and score</i>.</p>
         <a id="bookmarklet" class="bookmarklet" draggable="true">⤴ Send to Job Hunter</a>
       </div>
       <div class="dlg-actions">

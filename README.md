@@ -39,10 +39,16 @@ Offer** (and Closed). Drag a card to change its status. Click one for the detail
 - **Tailor / Re-tailor**, **Apply…** (opens the posting and shows your resume in Finder;
   you submit, then confirm), recruiter contact, notes, the tailored resume and the posting
 - **+ Add job**: paste a Dice, LinkedIn or careers-page link (or the description)
-- **Send to Job Hunter** (in the + Add job window): drag it to your bookmarks bar. On any job
-  page (LinkedIn, ZipRecruiter, Indeed, a company site) click it and the job opens on the
-  board, filled in; nothing is added until you press *Add and score*. On a page listing many
-  jobs, select the one job's description first
+- **Send to Job Hunter** (in the + Add job window): drag it to your bookmarks bar.
+  - On a **LinkedIn search results page** (or a LinkedIn alert email open in Gmail, or a Dice
+    search) it sends every job listed, about 25 per page; click again on the next page for
+    more. Your rules (remote, contract, titles) are checked before any scoring, jobs already
+    on the board are skipped, and pages are read one at a time (about a minute per 25). If
+    LinkedIn says "too many requests", it stops and tells you; send the page again later.
+  - On **one job's page** (LinkedIn, ZipRecruiter, Indeed, a company site) it sends that job.
+  - Nothing is added until you press *Add and score*.
+- **LinkedIn job alerts**: copy the alert email and paste it into the description box of
+  + Add job; its job links are picked out and added the same way
 - **Find jobs**: runs the search in the background with live progress
 
 It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.

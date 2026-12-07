@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -13,7 +15,8 @@ from jobhunt import ats, resume, scoring, sheet
 from jobhunt.config import Config
 from jobhunt.db import Job, JobStore
 from jobhunt.llm import Ask, LLMError
-from jobhunt.search import Scraper, SearchReport, find_jobs
+from jobhunt.posting import PostingError, Reader, canonical_url
+from jobhunt.search import Scraper, SearchReport, drop_reason, find_jobs
 
 
 class ApplyBlocked(Exception):
@@ -32,6 +35,33 @@ class RunSummary:
     scored: int = 0
     tailored: list[int] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ImportSummary:
+    """What happened to a batch of links (a LinkedIn results page, an alert email)."""
+
+    total: int = 0
+    added: list[int] = field(default_factory=list)
+    known: int = 0
+    dropped: dict[str, int] = field(default_factory=dict)
+    failed: list[str] = field(default_factory=list)
+    stopped: str = ""
+
+    def text(self) -> str:
+        parts = [f"{len(self.added)} new job(s) added and scored"]
+        if self.dropped:
+            why = ", ".join(f"{n} {reason}" for reason, n in self.dropped.items())
+            parts.append(f"{sum(self.dropped.values())} skipped by your rules ({why})")
+        if self.known:
+            parts.append(f"{self.known} already on your board")
+        if self.failed:
+            parts.append(f"{len(self.failed)} couldn't be read")
+        return "; ".join(parts) + "."
+
+
+WORKPLACE = re.compile(r"\((remote|hybrid|on-?site)\)", re.IGNORECASE)
+MAX_IMPORT = 100
 
 
 class App:
@@ -179,6 +209,67 @@ class App:
         scored = self.score_one(self.require(job_id))
         self.export()
         return scored, True
+
+    def import_links(
+        self,
+        items: list[tuple[str, str]],
+        reader: Reader,
+        *,
+        label: str = "sent from a page",
+        pause: float = 2.0,
+    ) -> ImportSummary:
+        """Add many jobs at once: [(link, hint)], where the hint is the job card's text
+        from the page it came from ('United States (Remote)'). Unlike adding one job,
+        your rules (remote, contract, titles) apply first: skipped jobs cost nothing.
+        Pages are read one at a time with a pause, and the import stops politely if the
+        site asks it to slow down."""
+        out = ImportSummary()
+        hints: dict[str, str] = {}
+        for url, hint in items:
+            hints.setdefault(canonical_url(url), hint)
+        todo = list(hints.items())[:MAX_IMPORT]
+        out.total = len(todo)
+        first = True
+        for n, (url, hint) in enumerate(todo, start=1):
+            if self.store.has_url(url):
+                out.known += 1
+                continue
+            if not first:  # LinkedIn is quick to say "too many requests"
+                time.sleep(pause if "linkedin.com" in url else min(pause, 0.5))
+            first = False
+            self.say(f"Reading {n}/{out.total}: {url}")
+            try:
+                job = reader.from_url(url)
+            except PostingError as exc:
+                if "429" in str(exc) or "blocked" in str(exc):
+                    out.stopped = (
+                        f"The site asked us to slow down ({exc}). Stopped after {n - 1} of "
+                        f"{out.total}; send the page again in a few minutes to get the rest."
+                    )
+                    break
+                out.failed.append(f"{url}: {exc}")
+                continue
+            m = WORKPLACE.search(hint or "")
+            if m:  # the card says it plainly: trust it over the job page
+                where = m.group(1).lower().replace("-", "")
+                job.remote = where == "remote"
+                if where != "remote":
+                    job.location = f"{job.location or ''} ({m.group(1)})".strip()
+            reason = drop_reason(job, None, self.cfg)
+            if reason:
+                out.dropped[reason] = out.dropped.get(reason, 0) + 1
+                continue
+            job.search = label
+            try:
+                added, new = self.add(job)
+            except LLMError as exc:
+                out.failed.append(f"{url}: scoring failed ({exc})")
+                continue
+            if new and added.id is not None:
+                out.added.append(added.id)
+            else:
+                out.known += 1
+        return out
 
     # --- tracking ----------------------------------------------------------------------
 

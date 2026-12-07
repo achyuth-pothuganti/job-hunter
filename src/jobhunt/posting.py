@@ -213,6 +213,24 @@ def from_linkedin(html: str, url: str) -> Job | None:
     )
 
 
+def canonical_url(url: str) -> str:
+    """The link a job is stored under (LinkedIn has many links for one job)."""
+    job_id = linkedin_id(url)
+    return f"https://www.linkedin.com/jobs/view/{job_id}" if job_id else url.strip()
+
+
+JOB_LINK = re.compile(
+    r"https?://(?:[a-z]+\.)?linkedin\.com/(?:comm/)?jobs/view/[^\s\"'<>]*?\d{6,}"
+    r"|https?://www\.dice\.com/job-detail/[0-9a-f-]{36}",
+    re.IGNORECASE,
+)
+
+
+def job_links(text: str) -> list[str]:
+    """Every LinkedIn or Dice job link in some text (an alert email, a list), deduplicated."""
+    return list(dict.fromkeys(canonical_url(m) for m in JOB_LINK.findall(text)))
+
+
 # --- pasted text -----------------------------------------------------------------------
 
 EXTRACT_SCHEMA: dict[str, Any] = {

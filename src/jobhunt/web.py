@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jobhunt import config, resume
-from jobhunt.app import App, ApplyBlocked, RunSummary
+from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
 from jobhunt.posting import PostingError, Reader, from_text
@@ -244,6 +244,7 @@ class Board:
         self._reveal = reveal or _reveal_in_finder
         self._scrape = scrape
         self._fetch = fetch
+        self.import_pause = 2.0  # seconds between job pages when adding many (tests: 0)
         self.app = App(cfg, ask_factory(), scrape=scrape, fetch=fetch, say=lambda _m: None)
         self._lock = threading.RLock()  # the board's own App: one request at a time
         self.tasks = Tasks(self._task_app)
@@ -391,6 +392,8 @@ class Board:
         return self._start(f"Re-score #{job_id}", work)
 
     def add(self, body: dict[str, Any]) -> dict[str, Any]:
+        if body.get("links") is not None:
+            return self.add_many(body)
         link = str(body.get("link") or "").strip()
         text = str(body.get("text") or "").strip()
         if not link and not text:
@@ -422,6 +425,37 @@ class Board:
             return {"job_id": job.id, "new": new}
 
         return self._start("Add a job", work)
+
+    def add_many(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Many jobs at once: every job on a LinkedIn/Dice results page, or an alert email."""
+        raw = body.get("links")
+        if not isinstance(raw, list) or not raw:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "No job links to add.")
+        items: list[tuple[str, str]] = []
+        for entry in raw[:MAX_IMPORT]:
+            url = str(entry.get("url") if isinstance(entry, dict) else entry or "").strip()
+            hint = str(entry.get("hint") or "")[:300] if isinstance(entry, dict) else ""
+            if re.match(r"^https?://", url):
+                items.append((url, hint))
+        if not items:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Those don't look like job links.")
+        source = str(body.get("source") or "").strip()[:120] or "sent from a page"
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append(
+                f"{len(items)} jobs to check. Pages are read one at a time, so this takes "
+                "about a minute per 25 jobs."
+            )
+            result = app.import_links(
+                items, self._reader_factory(app.ask), label=source, pause=self.import_pause
+            )
+            task.messages.append(result.text())
+            if result.stopped:
+                task.messages.append(result.stopped)
+            task.messages += [f"Couldn't read {f}" for f in result.failed[:5]]
+            return {"added": result.added, "known": result.known, "dropped": result.dropped}
+
+        return self._start(f"Add {len(items)} jobs", work)
 
     def run(self) -> dict[str, Any]:
         def work(app: App, task: Task) -> dict[str, Any]:
