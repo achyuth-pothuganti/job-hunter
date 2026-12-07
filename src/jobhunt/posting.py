@@ -226,6 +226,23 @@ JOB_LINK = re.compile(
 )
 
 
+def board_job_link(url: str) -> str | None:
+    """The plain link of a LinkedIn, Dice or Indeed job, or None if it isn't one."""
+    parts = urlsplit(url.strip())
+    host = parts.netloc.lower()
+    if "linkedin.com" in host and "/jobs/view/" in parts.path:
+        job = linkedin_id(url)
+        return f"https://www.linkedin.com/jobs/view/{job}" if job else None
+    if host.endswith("dice.com"):
+        m = re.search(r"/job-detail/([0-9a-f-]{36})", parts.path, re.I)
+        return f"https://www.dice.com/job-detail/{m.group(1).lower()}" if m else None
+    if host.endswith("indeed.com"):
+        jk = parse_qs(parts.query).get("jk") or parse_qs(parts.query).get("vjk")
+        if jk and re.fullmatch(r"[0-9a-f]{16}", jk[0]):
+            return f"https://www.indeed.com/viewjob?jk={jk[0]}"
+    return None
+
+
 def job_links(text: str) -> list[str]:
     """Every LinkedIn or Dice job link in some text (an alert email, a list), deduplicated."""
     return list(dict.fromkeys(canonical_url(m) for m in JOB_LINK.findall(text)))

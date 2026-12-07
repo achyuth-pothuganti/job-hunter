@@ -122,6 +122,7 @@ Set up once: board → **Apply helper** → *Show the extension folder*; in Chro
 `chrome://extensions`, turn on Developer mode, *Load unpacked* that folder, and pin the button.
 Fill in your answers in the same window. Then: **Apply…** on a job → the site's Apply button →
 the Job Hunter button. Keep `jobhunt ui` running while you apply. Safari can't run it.
+(After updating Job Hunter, click the reload arrow on the extension in `chrome://extensions`.)
 
 It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.
 
@@ -174,6 +175,19 @@ and *Forget* deletes it.
   emails*); your title/company rules still hide what you don't want.
 - `~/JobHunt/mail.db` keeps only each job email's message id, date, sender, subject and the
   suggestion. Email text is read for the moment and never stored.
+
+### Job boards (Dice, LinkedIn, Indeed) in your own browser
+
+The Apply helper extension works with the sites you're already signed into. It never stores
+site passwords or cookies and never signs in for you.
+
+- **Easy Apply** (LinkedIn and Dice): click Easy Apply, then the Job Hunter button. It fills
+  the step on screen (contact details, your answers, the tailored resume) and fills each
+  next step as it appears. You click Next, Review and Submit; it never does.
+- **Send this search to Explore**: on a Dice, LinkedIn or Indeed results page (one of your
+  saved searches), click the Job Hunter button. The jobs listed there go into Explore
+  (source *Your saved searches*) without AI; your title/company rules still apply. For more,
+  go to the next page and click again.
 
 ## Every day (terminal)
 

@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Job Hunter: Fill application",
-  "version": "1.0",
-  "description": "Fills a job application form from your Job Hunter board (contact details, saved answers, tailored resume). You check it and press Submit yourself.",
+  "version": "1.1",
+  "description": "Fills job applications from your Job Hunter board (also LinkedIn and Dice Easy Apply, step by step) and sends Dice, LinkedIn and Indeed searches to Explore. You click Next and Submit yourself.",
   "permissions": ["activeTab", "scripting"],
   "host_permissions": [
     "http://127.0.0.1/*",
     "*://*.dice.com/*",
+    "*://*.linkedin.com/*",
+    "*://*.indeed.com/*",
     "*://*.greenhouse.io/*",
     "*://*.lever.co/*",
     "*://*.ashbyhq.com/*",
@@ -23,5 +25,5 @@
     "*://*.ceipal.com/*"
   ],
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "Fill this application from Job Hunter" }
+  "action": { "default_title": "Job Hunter: fill this application, or send this search to Explore" }
 }

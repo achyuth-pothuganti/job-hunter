@@ -37,13 +37,12 @@ from email.utils import getaddresses, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import parse_qs, urlsplit
 
 from jobhunt import explore
 from jobhunt.app import App
 from jobhunt.db import Job
 from jobhunt.llm import Ask, LLMError
-from jobhunt.posting import linkedin_id
+from jobhunt.posting import board_job_link
 
 HOST = "imap.gmail.com"
 PORT = 993
@@ -428,30 +427,13 @@ def _read_body(msg: Message, raw: bytes) -> None:
 # --- job links in alert emails ----------------------------------------------------------
 
 
-def job_link(url: str) -> str | None:
-    """The plain link of a LinkedIn, Dice or Indeed job, or None if it isn't one."""
-    parts = urlsplit(url.strip())
-    host = parts.netloc.lower()
-    if "linkedin.com" in host and "/jobs/view/" in parts.path:
-        job = linkedin_id(url)
-        return f"https://www.linkedin.com/jobs/view/{job}" if job else None
-    if host.endswith("dice.com"):
-        m = re.search(r"/job-detail/([0-9a-f-]{36})", parts.path, re.I)
-        return f"https://www.dice.com/job-detail/{m.group(1).lower()}" if m else None
-    if host.endswith("indeed.com"):
-        jk = parse_qs(parts.query).get("jk") or parse_qs(parts.query).get("vjk")
-        if jk and re.fullmatch(r"[0-9a-f]{16}", jk[0]):
-            return f"https://www.indeed.com/viewjob?jk={jk[0]}"
-    return None
-
-
 NOT_TITLES = re.compile(r"^(view|apply|see|easy apply|save|more|unsubscribe|jobs?)\b", re.I)
 
 
 def alert_listings(msg: Message) -> list[explore.Listing]:
     found: dict[str, str] = {}
     for href, text in msg.links:
-        url = job_link(href)
+        url = board_job_link(href)
         if url is None:
             continue
         title = text if 3 <= len(text) <= 150 and not NOT_TITLES.match(text) else ""

@@ -47,6 +47,7 @@ SOURCES = {
     "portals": "Company career pages",
     "adzuna": "Adzuna",
     "alerts": "Job alert emails",
+    "sent": "Your saved searches",
 }
 # Broad feeds (every remote job) are narrowed to software roles; searches are kept whole.
 SOFTWARE = re.compile(

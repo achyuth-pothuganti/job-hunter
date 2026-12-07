@@ -15,6 +15,7 @@ from test_explore import Web
 from test_web import board  # noqa: F401  (fixture)
 
 from jobhunt import daily, mail
+from jobhunt.posting import board_job_link
 
 PASSWORD = "abcd efgh ijkl mnop"
 SECRET = "SECRET-BODY-PHRASE"  # in every body: must never reach mail.db
@@ -163,19 +164,19 @@ def test_read_only_mailbox_refuses_changes() -> None:
         box._uid("FETCH", "1", "(BODY[])")
 
 
-def test_job_links() -> None:
+def test_board_job_links() -> None:
     assert (
-        mail.job_link("https://www.linkedin.com/comm/jobs/view/4012345678/?trk=a")
+        board_job_link("https://www.linkedin.com/comm/jobs/view/4012345678/?trk=a")
         == "https://www.linkedin.com/jobs/view/4012345678"
     )
     uuid = "0b5c6f2e-1d2a-4b8e-9c3f-0a1b2c3d4e5f"
-    assert mail.job_link(f"https://www.dice.com/job-detail/{uuid}?utm=x") == (
+    assert board_job_link(f"https://www.dice.com/job-detail/{uuid}?utm=x") == (
         f"https://www.dice.com/job-detail/{uuid}"
     )
-    assert mail.job_link("https://www.indeed.com/rc/clk?jk=0123456789abcdef&from=ja") == (
+    assert board_job_link("https://www.indeed.com/rc/clk?jk=0123456789abcdef&from=ja") == (
         "https://www.indeed.com/viewjob?jk=0123456789abcdef"
     )
-    assert mail.job_link("https://www.linkedin.com/comm/jobs/search") is None
+    assert board_job_link("https://www.linkedin.com/comm/jobs/search") is None
 
 
 def test_check_suggests_and_never_changes_a_job(board: Any) -> None:  # noqa: F811

@@ -1,10 +1,16 @@
 // Job Hunter: fills the application form on this page (and only when you click the button).
 // It fills contact details, your saved answers and the tailored resume, highlights what it
-// filled, and never presses Submit. Demographic (EEO) questions are always left to you.
+// filled, and never presses Next or Submit. Demographic (EEO) questions are always left to you.
+// In LinkedIn and Dice Easy Apply it fills each step as it appears; you click Next/Submit.
+// On a Dice, LinkedIn or Indeed results page it offers to send that search to Explore.
+// It never reads or stores passwords or cookies and never signs in for you.
 (() => {
   const BLUE = "2px solid #3b82f6";
   const ORANGE = "2px solid #f59e0b";
   const isTop = window === window.top;
+  const host = location.hostname.replace(/^www\./, "");
+  const path = location.pathname;
+  if (window.__jobhuntStop) window.__jobhuntStop(); // a step watcher from an earlier click
 
   // --- reading the form ----------------------------------------------------------------
   const visible = (el) => {
@@ -90,12 +96,26 @@
     return input.files.length === 1;
   }
 
-  function fillForm(data) {
+  // --- where the form is: an Easy Apply window, a dialog, or the page ---------------------
+  const EASY_APPLY = ".jobs-easy-apply-modal, [data-test-modal-id='easy-apply-modal'], .jobs-easy-apply-content";
+  function formRoot() {
+    const li = [...document.querySelectorAll(EASY_APPLY)].find(visible);
+    if (li) return { root: li, flow: "LinkedIn Easy Apply" };
+    if (host.endsWith("dice.com") && /\/(job-applications|apply)\b/.test(path)) return { root: document.body, flow: "Dice Easy Apply" };
+    const dlg = [...document.querySelectorAll("[role=dialog], dialog[open]")].find(
+      (d) => visible(d) && d.querySelector("input:not([type=hidden]), select, textarea"));
+    return { root: dlg || document.body, flow: "" };
+  }
+  const formFields = (root, flow) => [...root.querySelectorAll("input, textarea, select")].filter(
+    // Easy Apply hides its resume upload box behind a button: still fill it.
+    (el) => !el.disabled && !el.readOnly && el.type !== "hidden" && el.type !== "password" && (visible(el) || (flow && el.type === "file")),
+  );
+  const stepKey = (root, flow) => formFields(root, flow).map((el) => `${el.name}|${el.id}|${el.type}`).join(",");
+
+  function fillForm(data, root = document.body, flow = "") {
     const done = [];
     let resumeAttached = false;
-    const fields = [...document.querySelectorAll("input, textarea, select")].filter(
-      (el) => !el.disabled && !el.readOnly && el.type !== "hidden" && el.type !== "password" && visible(el),
-    );
+    const fields = formFields(root, flow);
     // Resume upload.
     const files = fields.filter((el) => el.type === "file");
     const resumeInput = files.find((el) => /resume|cv\b|curriculum/.test(describe(el)) && !/cover/.test(describe(el)))
@@ -186,7 +206,8 @@
 
   async function run(jobId) {
     const reply = await ask({ type: "data", jobId });
-    const fieldCount = document.querySelectorAll("input:not([type=hidden]), textarea, select").length;
+    const { root, flow } = formRoot();
+    const fieldCount = root.querySelectorAll("input:not([type=hidden]), textarea, select").length;
     if (!reply || !reply.ok) {
       if (isTop) { const p = panel(); p.append(el("b", { className: "t", textContent: "Job Hunter" }), el("div", { className: "m bad", textContent: reply ? reply.error : "No answer from the extension." })); }
       return;
@@ -217,8 +238,10 @@
       p.append(el("div", { className: "m bad", textContent: `Not filled: ${data.blocked}` }), jobPicker(data, run));
       return;
     }
-    const r = fillForm(data);
+    const r = fillForm(data, root, flow);
+    const stepLine = el("div", { className: "m ok", textContent: flow ? `${flow}: this step is filled. Check it, then click Next (or Review / Submit) yourself; the next step is filled when it appears.` : "" });
     p.append(
+      flow ? stepLine : null,
       el("div", { className: "m ok", textContent: `Filled ${r.count} field${r.count === 1 ? "" : "s"} (outlined blue).` }),
       el("div", { className: r.resumeAttached ? "m ok" : "m warn", textContent: r.resumeAttached
         ? `Resume attached: ${data.resume.name}`
@@ -235,6 +258,93 @@
     });
     const again = el("button", { textContent: "Fill again", onclick: () => run(data.job.id) });
     p.append(mark, again, el("div", { className: "m", textContent: "Wrong job?" }), jobPicker(data, run));
+    if (flow) watchSteps(root, flow, data, stepLine);
+  }
+
+  // Easy Apply shows one step at a time. When the fields change (you clicked Next), fill the
+  // new step the same way. It only fills: it never clicks Next, Review or Submit.
+  function watchSteps(root, flow, data, line) {
+    let last = stepKey(root, flow);
+    let step = 1;
+    let timer = null;
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!root.isConnected || (root !== document.body && !visible(root))) {
+          line.textContent = `${flow} closed. If you submitted it, click “I submitted it” below.`;
+          stop();
+          return;
+        }
+        const key = stepKey(root, flow);
+        if (key === last) return;
+        last = key;
+        step += 1;
+        const r = fillForm(data, root, flow);
+        line.textContent = `Step ${step}: filled ${r.count} field${r.count === 1 ? "" : "s"}`
+          + (r.resumeAttached ? ", resume attached" : "")
+          + (r.open ? `; ${r.open} required question${r.open === 1 ? "" : "s"} for you (orange)` : "")
+          + ". Check it, then click Next or Submit yourself.";
+      }, 700);
+    });
+    const stop = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(giveUp); window.__jobhuntStop = null; };
+    const giveUp = setTimeout(stop, 20 * 60 * 1000);
+    observer.observe(root === document.body ? document.body : root.parentElement || root, { childList: true, subtree: true });
+    window.__jobhuntStop = stop;
+  }
+
+  // --- results pages: send your search to Explore ------------------------------------------
+  const SEARCHES = [
+    { site: "LinkedIn", on: () => host.endsWith("linkedin.com") && /^\/jobs\/(search|collections)/.test(path),
+      link: 'a[href*="/jobs/view/"]', card: "li, .job-card-container, [data-job-id], .base-card", query: "keywords",
+      company: ".artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .base-search-card__subtitle",
+      location: ".artdeco-entity-lockup__caption, .job-card-container__metadata-item, .job-search-card__location",
+      salary: ".job-card-container__metadata-item--salary, .job-search-card__salary-info" },
+    { site: "Dice", on: () => host.endsWith("dice.com") && /^\/jobs/.test(path),
+      link: 'a[href*="/job-detail/"]', card: "[data-testid*='card'], dhi-search-card, .card, article, li", query: "q",
+      company: "[data-cy='search-result-company-name'], a[href*='/company-profile/'], [data-testid*='company']",
+      location: "[data-cy='search-result-location'], [data-testid*='location']",
+      salary: "[data-cy='search-result-salary'], [data-testid*='salary']" },
+    { site: "Indeed", on: () => host.endsWith("indeed.com") && /^\/(jobs|q-)/.test(path),
+      link: "a[data-jk], a[href*='jk=']", card: ".job_seen_beacon, .cardOutline, td.resultContent, li", query: "q",
+      company: "[data-testid='company-name'], .companyName", location: "[data-testid='text-location'], .companyLocation",
+      salary: "[data-testid='attribute_snippet_testid'], .salary-snippet-container" },
+  ];
+  const searchPage = () => SEARCHES.find((s) => s.on());
+
+  function cardsOn(page) {
+    const out = new Map();
+    for (const a of document.querySelectorAll(page.link)) {
+      const url = page.site === "Indeed" && a.dataset.jk ? `https://www.indeed.com/viewjob?jk=${a.dataset.jk}` : a.href;
+      const card = a.closest(page.card) || a.parentElement;
+      const pick = (sel) => textOf(card && card.querySelector(sel)).slice(0, 160);
+      const title = (textOf(a.querySelector("[title], span[aria-hidden=true], strong")) || textOf(a) || a.getAttribute("aria-label") || "")
+        .replace(/\s+with verification$/i, "").slice(0, 200);
+      if (!title || out.has(url)) continue;
+      out.set(url, { url, title, company: pick(page.company), location: pick(page.location), salary: pick(page.salary),
+        card: (card ? card.innerText || "" : "").replace(/\s+/g, " ").slice(0, 800) });
+    }
+    return [...out.values()];
+  }
+
+  function searchPanel(page) {
+    const p = panel();
+    const items = cardsOn(page);
+    const query = new URLSearchParams(location.search).get(page.query) || "";
+    p.append(el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
+      el("b", { className: "t", textContent: "Job Hunter" }),
+      el("div", { className: "m", textContent: items.length
+        ? `${items.length} job${items.length === 1 ? "" : "s"} on this ${page.site} results page${query ? ` (“${query}”)` : ""}.`
+        : `No job cards found on this ${page.site} page yet. Scroll the list, then click the button again.` }));
+    if (!items.length) return;
+    const send = el("button", { className: "pri", textContent: "Send this search to Explore" });
+    send.addEventListener("click", async () => {
+      send.disabled = true;
+      const res = await ask({ type: "explore", payload: { site: page.site, query, page_url: location.href, items } });
+      send.replaceWith(el("div", { className: res && res.ok ? "m ok" : "m bad", textContent: res && res.ok
+        ? `Sent to Explore: ${res.data.new} new, ${res.data.known} already there${res.data.hidden ? `, ${res.data.hidden} hidden by your rules` : ""}. Nothing is scored until you add it.`
+        : `Couldn't send it: ${res ? res.error : "no answer"}` }));
+    });
+    p.append(send, el("div", { className: "m", textContent: "Only the jobs listed here are sent (title, company, place, pay, link). For more, go to the next page and click again. To apply with Easy Apply, open a job, click Easy Apply, then this button." }));
   }
 
   if (isTop && !window.__jobhuntListening) {
@@ -242,5 +352,8 @@
     window.addEventListener("message", (e) => { if (e.data && e.data.jobhunt === "filled") window.__jobhuntFrameFilled = true; });
   }
   if (isTop) window.__jobhuntFrameFilled = false;
-  run(null);
+  const page = isTop && searchPage();
+  const easyApplyOpen = [...document.querySelectorAll(EASY_APPLY)].some(visible);
+  if (page && !easyApplyOpen) searchPanel(page);
+  else run(null);
 })();

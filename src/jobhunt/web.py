@@ -41,7 +41,7 @@ from jobhunt import (
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
-from jobhunt.posting import PostingError, Reader, from_text
+from jobhunt.posting import PostingError, Reader, board_job_link, from_text
 from jobhunt.search import Scraper, has_job_type, is_remote
 
 MAX_BODY = 1_000_000
@@ -338,6 +338,8 @@ class Board:
                     return self.explore_refresh(body)
                 case "POST", ["explore", "add"]:
                     return self.explore_add(body)
+                case "POST", ["explore", "import"]:
+                    return self.explore_import(body)
                 case "GET", ["adzuna"]:
                     return explore.load_adzuna(self.cfg.root).public()
                 case "POST", ["adzuna"]:
@@ -601,6 +603,23 @@ class Board:
 
         label = "Add 1 job" if len(items) == 1 else f"Add {len(items)} jobs"
         return self._start(f"{label} from Explore", work)
+
+    def explore_import(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A results page sent by the browser extension (your own saved search on Dice,
+        LinkedIn or Indeed): its jobs become Explore listings. No AI, nothing scored."""
+        site = str(body.get("site") or "")
+        if site not in SEARCH_SITES:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Send a Dice, LinkedIn or Indeed search.")
+        raw = body.get("items")
+        if not isinstance(raw, list) or not raw:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "No jobs found on that page.")
+        query = " ".join(str(body.get("query") or "").split())[:100]
+        label = f"{site} search: {query}" if query else f"{site} search"
+        items = [x for x in (sent_listing(e, label) for e in raw[:200]) if x is not None]
+        if not items:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "None of those look like job links.")
+        new, known, hidden = explore.add_found(self.cfg, self.listings, items)
+        return {"sent": len(items), "new": new, "known": known, "hidden": hidden}
 
     def save_adzuna(self, body: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -885,6 +904,46 @@ class Board:
     def remove_skill(self, body: dict[str, Any]) -> dict[str, Any]:
         removed = self.app.remove_added_skill(str(body.get("skill", "")))
         return {"removed": removed} | self.resume()
+
+
+SEARCH_SITES = ("Dice", "LinkedIn", "Indeed")
+_KIND = re.compile(r"\b(contract(?:[\s-]to[\s-]hire)?|c2c|corp[\s-]to[\s-]corp|w-?2|1099|"
+                   r"full[\s-]?time|part[\s-]?time)\b", re.IGNORECASE)  # fmt: skip
+_PAY = re.compile(
+    r"\$\s?\d[\d,.]*\s?[kK]?(?:\s*[-\u2013]\s*\$?\s?\d[\d,.]*\s?[kK]?)?"
+    r"(?:\s*(?:/|per|an?)\s*(?:hr|hour|yr|year|annum))?",
+    re.IGNORECASE,
+)
+
+
+def sent_listing(entry: Any, label: str) -> explore.Listing | None:
+    """One job card from a results page, as the extension read it."""
+    if not isinstance(entry, dict):
+        return None
+    url = board_job_link(str(entry.get("url") or ""))
+    title = " ".join(str(entry.get("title") or "").split())[:200]
+    if url is None or not title:
+        return None
+
+    def clip(key: str, n: int) -> str:
+        return " ".join(str(entry.get(key) or "").split())[:n]
+
+    card = clip("card", 800)
+    kind = _KIND.search(f"{title} {card}")
+    pay = clip("salary", 80) or (m.group(0) if (m := _PAY.search(card)) else "")
+    location = clip("location", 160)
+    return explore.Listing(
+        url=url,
+        source="sent",
+        title=title,
+        company=clip("company", 120),
+        location=location,
+        remote=True if re.search(r"\bremote\b", location, re.I) else None,
+        job_type=kind.group(0) if kind else "",
+        salary=pay.strip(),
+        description=card,
+        search=label,
+    )
 
 
 def _reveal_in_finder(path: str) -> None:

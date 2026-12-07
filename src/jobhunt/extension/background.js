@@ -28,7 +28,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     ? board("fill", { url: tabUrl, frame_url: sender.url || "", job_id: msg.jobId || null })
     : msg.type === "applied"
       ? board(`jobs/${Number(msg.jobId)}/status`, { status: "applied" })
-      : Promise.reject(new Error("unknown request"));
+      : msg.type === "explore"
+        ? board("explore/import", msg.payload || {})
+        : Promise.reject(new Error("unknown request"));
   work.then((data) => reply({ ok: true, data }))
     .catch((err) => reply({ ok: false, error: err.message.includes("Failed to fetch")
       ? "Can't reach Job Hunter. Is the board running? (jobhunt ui)" : err.message }));
