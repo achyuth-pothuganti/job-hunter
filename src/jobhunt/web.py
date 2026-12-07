@@ -415,7 +415,9 @@ class Board:
                         raise PostingError(
                             (
                                 f"{site} is limiting automatic reads right now (too many "
-                                "requests). " if busy else f"Couldn't read that page ({exc}). "
+                                "requests). "
+                                if busy
+                                else f"Couldn't read that page ({exc}). "
                             )
                             + "Easiest: open the job and click the Send to Job Hunter button "
                             "there (it sends the description too). Or copy the job "

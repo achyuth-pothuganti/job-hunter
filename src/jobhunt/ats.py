@@ -32,7 +32,11 @@ class ATSReport:
 
 
 def check(
-    resume: dict[str, Any], keywords: Sequence[str], preferred: Sequence[str] = ()
+    resume: dict[str, Any],
+    keywords: Sequence[str],
+    preferred: Sequence[str] = (),
+    *,
+    pages: int = 2,
 ) -> ATSReport:
     """Required keywords count for 75%, preferred ones for 25%, minus 5 per format issue."""
     text = to_text(resume)
@@ -51,8 +55,8 @@ def check(
     words = len(text.split())
     if words < 250:
         issues.append(f"short ({words} words)")
-    elif words > 1100:
-        issues.append(f"long ({words} words); aim for 1-2 pages")
+    elif words > pages * 550:
+        issues.append(f"long ({words} words); aim for at most {pages} pages")
 
     def share(group: Sequence[str]) -> float | None:
         return sum(k in matched for k in group) / len(group) if group else None

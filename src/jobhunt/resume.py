@@ -103,7 +103,7 @@ _PICK = {
 TAILOR_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "summary": {"type": "string", "description": "2-3 sentences, facts from the master only"},
+        "summary": {"type": "string", "description": "3-4 sentences, facts from the master only"},
         "experience": {"type": "array", "items": _PICK},
         "projects": {"type": "array", "items": _PICK},
         "skills": RESUME_SCHEMA["properties"]["skills"],
@@ -128,14 +128,33 @@ Hard rules (a program checks them):
 - Use only facts in MASTER RESUME. Never add a skill, tool, employer, title, date, degree,
   number or achievement that isn't there. If the job wants something the resume doesn't show,
   leave it out.
+- Timeline: every bullet stays in the job it came from. Never move work, a tool or a
+  technology into another job, and never name a technology in a job that ended before that
+  technology existed (no LangGraph before 2024, no FastAPI before 2019, no Kubernetes before
+  2015). A bullet that breaks this is deleted.
 - You may reorder bullets, drop weak or unrelated ones, and rephrase a bullet to use the job's
   wording when it describes the same thing.
-- experience: one item per master experience entry, by its index ("source"), 2-6 bullets each.
+- experience: one item per master experience entry, by its index ("source"). {length}
 - projects: pick the most relevant master projects by index, best first (may be empty).
 - skills: only skills the master mentions (skills section, summary or bullets), grouped and
-  ordered for this job.
-- summary: 2-3 plain sentences, facts from the master only.
-- Plain text only: no markdown, emojis or special symbols (ATS systems read plain text).
+  ordered for this job. The skills section is the only place for lists.
+- No "Environment:", "Technologies:" or "Tools used:" lines, and no keyword lists added to the
+  end of a bullet, a job or the summary. They are deleted.
+- Plain text only: no markdown, emojis, em dashes or special symbols.
+
+Make it read as if the candidate wrote it (a recruiter must not sense a tool rewrote it):
+- Spread the job's keywords across the whole resume: put each one in the bullets of the jobs
+  where the master shows that work, in the natural place in the sentence. A keyword appearing
+  in two or three fitting places reads naturally; the same keyword in every job does not.
+- Each bullet is one sentence of about 15-35 words: what was done, how, and why or the result.
+  Name only the one to four technologies that bullet really involved.
+- Vary sentence openings and verbs; no verb starts more than two bullets in the same job.
+  Avoid filler and buzzwords: leveraged, utilized, seamless, robust, cutting-edge, dynamic,
+  synergy, passionate, results-driven, delve, spearheaded (unless the master uses it there).
+- Keep the candidate's own wording where it already fits the job; change only what helps.
+- summary: 3-4 sentences about the person's experience, strengths and the kind of work they
+  do best, written like a person would describe themselves (no "I"). Mention at most five or
+  six technologies there; it is not a skills list.
 
 JOB: {title} at {company}
 REQUIRED KEYWORDS: {keywords}
@@ -323,8 +342,88 @@ class Tailored:
     warnings: list[str] = field(default_factory=list)
 
 
+WORDS_PER_PAGE = 500  # a dense one-column resume page
+LIST_LINE = re.compile(
+    r"^\s*(environment|technologies|tech stack|tools( used)?|skills used)\s*:", re.I
+)
+SOFT_GROUP = re.compile(r"lead|soft|manage|method|process|communicat|domain", re.I)
+# Practices, not tools: describing the same work in these words is fine in any job.
+PRACTICE = re.compile(
+    r"architect|moderni[sz]|design|develop|leader|mentor|agile|scrum|review|deploy|test|"
+    r"analys|management|communicat|collaborat|infrastructure|engineering|programming|"
+    r"integration|migration|optimi[sz]|automation|security|performance|monitoring|"
+    r"microservice|api|full.?stack|backend|frontend|cloud|data|ai-assisted|object.oriented",
+    re.I,
+)
+
+
+def length_rule(pages: int) -> str:
+    if pages <= 2:
+        return "2-6 bullets each; the whole resume fits about 2 pages."
+    return (
+        f"The whole resume may run up to about {pages * WORDS_PER_PAGE - 300} words "
+        f"({pages} pages) but no longer. Give the recent and most relevant jobs the most "
+        "bullets (up to 12), older jobs fewer (3-6). Keep every bullet that helps for this job "
+        "and drop the rest; never pad."
+    )
+
+
+def _tech_terms(master: dict[str, Any]) -> list[str]:
+    """Technologies whose place in the timeline matters: the dated list plus your skills
+    (not soft skills like mentoring)."""
+    from jobhunt.timeline import TECH_SINCE
+
+    terms = dict.fromkeys(TECH_SINCE)
+    for group in master.get("skills", []):
+        if SOFT_GROUP.search(group.get("category", "")):
+            continue
+        for item in group.get("items", []):
+            head = item.split("(")[0].strip()
+            if 1 < len(head) < 40 and not PRACTICE.search(head):
+                terms[head] = None
+    return list(terms)
+
+
+def _timeline_ok(
+    bullet: str, entry: dict[str, Any], master_entry_text: str, terms: list[str]
+) -> str | None:
+    """Why a bullet can't stay in this job, or None."""
+    from jobhunt.timeline import end_year, too_new
+
+    if LIST_LINE.match(bullet):
+        return "a keyword list line"
+    late = too_new(bullet, end_year(entry.get("dates", "")))
+    if late:
+        tech, year = late[0]
+        return f"{tech} came out in {year}, after this job"
+    moved = [
+        t for t in terms if contains_term(bullet, t) and not contains_term(master_entry_text, t)
+    ]
+    if moved:
+        return f"your master resume doesn't show {', '.join(moved[:3])} in this job"
+    return None
+
+
+def _trim_to(out: dict[str, Any], max_words: int) -> int:
+    """Drop the last bullets of the oldest jobs until the resume fits. Returns how many."""
+    dropped = 0
+    while len(to_text(out).split()) > max_words:
+        for entry in reversed(out["experience"]):
+            if len(entry["bullets"]) > 2:
+                entry["bullets"].pop()
+                dropped += 1
+                break
+        else:
+            return dropped
+    return dropped
+
+
 def merge(
-    master: dict[str, Any], answer: dict[str, Any], keywords: list[str] | None = None
+    master: dict[str, Any],
+    answer: dict[str, Any],
+    keywords: list[str] | None = None,
+    *,
+    pages: int = 2,
 ) -> Tailored:
     out = copy.deepcopy(master)
     warnings: list[str] = []
@@ -333,16 +432,33 @@ def merge(
 
     out["summary"] = answer.get("summary") or master["summary"]
 
-    # Experience: every job stays, in the original order, facts from the master.
+    # Experience: every job stays, in the original order, facts from the master, and each
+    # bullet keeps to that job's own technologies and dates.
+    max_bullets = 6 if pages <= 2 else 12
+    terms = _tech_terms(master)
     picks = {
         p["source"]: p
         for p in answer.get("experience", [])
         if 0 <= p.get("source", -1) < len(master["experience"])
     }
     for i, entry in enumerate(out["experience"]):
+        source = master["experience"][i]
+        own_text = " ".join([source.get("title", ""), *source.get("bullets", [])])
         bullets = [b.strip() for b in picks.get(i, {}).get("bullets", []) if b.strip()]
-        if bullets:
-            entry["bullets"] = bullets[:6]
+        kept = []
+        for b in bullets[:max_bullets]:
+            why = _timeline_ok(b, entry, own_text, terms)
+            if why:
+                where = entry.get("org") or entry.get("title")
+                warnings.append(f'Removed from {where} ({entry.get("dates")}): {why}: "{b[:70]}…"')
+            else:
+                kept.append(b)
+        if kept:
+            entry["bullets"] = kept
+        else:  # nothing usable: the master's own bullets that pass the same checks
+            entry["bullets"] = [
+                b for b in source["bullets"] if not _timeline_ok(b, entry, own_text, terms)
+            ][:max_bullets]
 
     # Projects: the chosen ones, best first. None chosen: keep the master's.
     chosen = []
@@ -382,6 +498,10 @@ def merge(
     if removed:
         warnings.append(f"Removed skills not in your resume: {', '.join(removed)}")
 
+    trimmed = _trim_to(out, pages * WORDS_PER_PAGE)
+    if trimmed:
+        warnings.append(f"Shortened to fit {pages} pages ({trimmed} older bullets left out)")
+
     tailored_text = to_text(out)
     for n in sorted(numbers(tailored_text) - master_nums):
         warnings.append(f"Check this number, it isn't in your resume: {n}")
@@ -400,8 +520,10 @@ def tailor(
     description: str,
     keywords: Sequence[str],
     preferred: Sequence[str] = (),
+    pages: int = 2,
 ) -> Tailored:
     prompt = TAILOR_PROMPT.format(
+        length=length_rule(pages),
         title=title,
         company=company or "unknown company",
         keywords=", ".join(keywords) or "(none listed)",
@@ -409,7 +531,7 @@ def tailor(
         description=description[:15000],
         master=json.dumps(master, indent=1),
     )
-    return merge(master, ask(prompt, TAILOR_SCHEMA), [*keywords, *preferred])
+    return merge(master, ask(prompt, TAILOR_SCHEMA), [*keywords, *preferred], pages=pages)
 
 
 def structure(ask: Ask, source_text: str) -> tuple[dict[str, Any], list[str]]:

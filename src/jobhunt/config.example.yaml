@@ -37,4 +37,5 @@ min_fit_to_tailor: 70       # tailor a resume only for jobs scoring at least thi
 min_ats_to_apply: 0         # jobhunt apply refuses jobs whose ATS match is below this (0-100)
 apply_on: all               # all: every keyword counts; required: only the must-have ones
 max_tailor_per_run: 10
+resume_max_pages: 2         # tailored resumes never run longer than this (contract roles: 3-5)
 model: sonnet               # Claude model for scoring and tailoring

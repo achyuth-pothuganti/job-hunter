@@ -158,8 +158,11 @@ class App:
             description=job.description or "",
             keywords=job.keywords,
             preferred=job.preferred,
+            pages=self.cfg.resume_max_pages,
         )
-        report = ats.check(result.resume, job.keywords, job.preferred)
+        report = ats.check(
+            result.resume, job.keywords, job.preferred, pages=self.cfg.resume_max_pages
+        )
         name = resume.safe_filename(str(job.id), job.company or "", job.title)
         path = resume.render_docx(result.resume, self.cfg.tailored_dir / f"{name}.docx")
         path.with_suffix(".txt").write_text(resume.to_text(result.resume) + "\n")

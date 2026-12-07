@@ -35,6 +35,7 @@ class Config:
     min_ats_to_apply: int = 0  # jobhunt apply refuses a job whose ATS match is below this
     apply_on: str = "all"  # which ATS match min_ats_to_apply checks: "all" or "required"
     max_tailor_per_run: int = 10
+    resume_max_pages: int = 2  # tailored resumes never run longer than this
     model: str = "sonnet"
     root: Path = field(default_factory=home)
 
@@ -107,6 +108,9 @@ def load(root: Path | None = None) -> Config:
                 f"companies: '{entry}' should look like greenhouse:gitlab, lever:name or "
                 "ashby:name (the name from the company's job-board link)"
             )
+    if not 1 <= int(cfg.resume_max_pages) <= 8:
+        raise ConfigError("resume_max_pages must be between 1 and 8")
+    cfg.resume_max_pages = int(cfg.resume_max_pages)
     if cfg.job_type not in JOB_TYPES:
         raise ConfigError(
             f"job_type must be one of: {', '.join(t or '(empty)' for t in JOB_TYPES)}"
