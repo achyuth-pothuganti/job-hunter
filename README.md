@@ -129,6 +129,9 @@ again after a pause, then left alone until the next run. A 429 never counts as "
   week in the morning run) asks Common Crawl's public index which addresses on each
   system it has seen, takes the company id from each, and checks a few hundred new ones
   a run (each refresh checks 50 more while any wait).
+  If Common Crawl's index server is down, the same index is read from its public file
+  server instead (small byte-range reads of the index files). Lever doesn't let crawlers
+  in, so Common Crawl has no Lever companies.
 
 A lookup that finds nothing is remembered for 30 days.
 
