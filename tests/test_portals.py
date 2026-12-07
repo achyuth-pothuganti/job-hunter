@@ -177,9 +177,9 @@ def test_workday_pages_and_details() -> None:
     assert py.date_posted == "2026-12-04" and py.company == "Nvidia" and py.site == "workday"
     analyst = jobs[1]
     assert analyst.job_type == "contract" and analyst.description == ""  # its page 404s
-    # Details only for remote/contract-looking postings, never for the rest.
+    # Details for new postings whose title your rules keep (here: all), likely ones first.
     detail_urls = [u for u, d in web.calls if d is None]
-    assert len(detail_urls) == 2
+    assert len(detail_urls) == 23 and detail_urls[0].endswith("Senior-Python_JR1")
     web.workday_html = True
     with pytest.raises(PostingError, match="Workday site not readable"):
         sources.read_board("workday", "nvidia/wd5/externalsite", web)

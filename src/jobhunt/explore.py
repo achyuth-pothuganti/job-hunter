@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from jobhunt import crawl, discover, ranking, search
+from jobhunt import sources as sources_mod
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
 from jobhunt.posting import PostingError, fetch_api, fetch_html, html_to_text
@@ -110,6 +111,7 @@ class Listing:
     pay_value: float | None = None  # lowest yearly pay, for sorting
     match: int | None = None  # how much of your resume it mentions, 0-100
     apply_url: str = ""  # the company's own apply link, when the job board gives it
+    job_key: str = ""  # the hiring system's own job id, when it has one (dedupe key)
     found: str = ""
     seen: str = ""
 
@@ -386,8 +388,18 @@ def dice(cfg: Config, fetch: Fetch, pages: int = 3) -> list[Listing]:
 
 
 def portal_listings(
-    portal: str, slug: str, fetch: Fetch, seen: Callable[[str], bool] | None = None
+    portal: str,
+    slug: str,
+    fetch: Fetch,
+    seen: Callable[[str], bool] | None = None,
+    wanted: sources_mod.Wanted | None = None,
 ) -> list[Listing]:
+    def key(url: str) -> str:  # Workday: the job id, the same in every place it is posted
+        if portal != "workday":
+            return ""
+        got = sources_mod.workday_id(url.split("?")[0])
+        return f"workday:{slug.split('/')[0]}:{got.lower()}" if got else ""
+
     return [
         Listing(
             url=job.url,
@@ -400,8 +412,9 @@ def portal_listings(
             salary=job.salary or "",
             posted=job.date_posted or "",
             description=job.description or "",
+            job_key=key(job.url),
         )
-        for job in read_board(portal, slug, fetch, seen)
+        for job in read_board(portal, slug, fetch, seen, wanted)
     ]
 
 
@@ -429,6 +442,7 @@ def read_portals(
     errors: list[str],
     workers: int = 8,
     deadline: float | None = None,
+    wanted: sources_mod.Wanted | None = None,
 ) -> tuple[list[Listing], int]:
     """These career pages (portal:slug), a few at a time. One failing doesn't stop the rest.
     Past the deadline (time.monotonic()) no new page is started. Returns (listings, how many
@@ -440,7 +454,7 @@ def read_portals(
             return _Skipped()
         portal, slug = entry.split(":", 1)
         try:
-            return portal_listings(portal, slug, fetch, store.has_url)
+            return portal_listings(portal, slug, fetch, store.has_text, wanted)
         except (PostingError, ValueError, KeyError, TypeError) as exc:
             return exc
 
@@ -874,12 +888,25 @@ class ListingStore:
         with self._lock, self._conn as c:
             for item in items:
                 url = normalize_url(item.url)
-                key = dedupe_key(item.company, item.title)
+                same_title = dedupe_key(item.company, item.title)
+                # A hiring system's own job id tells jobs with the same title apart (and one
+                # job posted in several places is one job).
+                key = f"id:{item.job_key}" if item.job_key else same_title
                 row = c.execute("SELECT id, source FROM listings WHERE url = ?", (url,)).fetchone()
                 if row is None and item.company:
                     row = c.execute(
                         "SELECT id, source FROM listings WHERE dedupe_key = ?", (key,)
                     ).fetchone()
+                    if row is None and item.job_key:  # a job board's copy of it?
+                        row = c.execute(
+                            "SELECT id, source FROM listings WHERE dedupe_key = ? "
+                            "AND source != 'portals'",
+                            (same_title,),
+                        ).fetchone()
+                        if row is not None:
+                            c.execute(
+                                "UPDATE listings SET dedupe_key = ? WHERE id = ?", (key, row["id"])
+                            )
                     if row is not None and item.source == "portals" and row["source"] != "portals":
                         # The company's own posting beats a job board's copy of it.
                         c.execute(
@@ -1225,6 +1252,15 @@ class ListingStore:
         with self._lock:
             return int(self._conn.execute("SELECT count(*) FROM listings").fetchone()[0])
 
+    def has_text(self, url: str) -> bool:
+        """Stored with its text: its detail page needn't be read again."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM listings WHERE url = ? AND description != ''",
+                (normalize_url(url),),
+            ).fetchone()
+        return row is not None
+
     def has_url(self, url: str) -> bool:
         with self._lock:
             row = self._conn.execute(
@@ -1468,12 +1504,13 @@ def refresh(
         # what a site allows before they are read.
         errors: list[str] = []
         deadline = time.monotonic() + budget
+        wanted_now = sources_mod.wanted_from(cfg)  # Workday searches for your topic words
         before = watched_boards(cfg, store)
         portal_items: list[Listing] = []
         if before:
             say(f"Reading {SOURCES['portals']} ({len(before)})...")
             got, report.portals_left = read_portals(
-                before, store, discover.polite(fetch), errors, deadline=deadline
+                before, store, discover.polite(fetch), errors, deadline=deadline, wanted=wanted_now
             )
             portal_items += got
         say("Looking for more company career pages...")
@@ -1502,7 +1539,9 @@ def refresh(
         if found.found:
             say(f"Reading the {len(found.found)} new career page(s)...")
             new = [f.entry for f in found.found]
-            got, left = read_portals(new, store, discover.polite(fetch), errors, deadline=deadline)
+            got, left = read_portals(
+                new, store, discover.polite(fetch), errors, deadline=deadline, wanted=wanted_now
+            )
             portal_items += got
             report.portals_left += left
         if store.pending_seeds_count() and time.monotonic() < deadline:

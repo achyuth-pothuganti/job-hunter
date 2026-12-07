@@ -16,6 +16,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
@@ -102,6 +103,34 @@ def topic_words(cfg: Config) -> list[str]:
         return [k.lower() for k in cfg.company_keywords]
     words = re.findall(r"[a-z0-9+#.]+", " ".join(cfg.search_terms).lower())
     return list(dict.fromkeys(w for w in words if w not in GENERIC_WORDS))
+
+
+@dataclass(frozen=True, slots=True)
+class Wanted:
+    """What you look for, for hiring systems that can search on their side (Workday): your
+    topic words, remote only / contract only, and your title rules (who gets a detail page)."""
+
+    words: tuple[str, ...] = ()
+    remote: bool = False
+    contract: bool = False
+    skip_titles: tuple[str, ...] = field(default=())
+
+    def title_ok(self, title: str) -> bool:
+        have = set(re.findall(r"[a-z0-9+#]+", title.lower()))
+        for word in self.skip_titles:
+            need = set(re.findall(r"[a-z0-9+#]+", word.lower()))
+            if need and need <= have:
+                return False
+        return True
+
+
+def wanted_from(cfg: Config) -> Wanted:
+    return Wanted(
+        words=tuple(topic_words(cfg)[:WORKDAY_SEARCHES]),
+        remote=cfg.remote_only,
+        contract=cfg.job_type == "contract",
+        skip_titles=tuple(cfg.exclude_title_words),
+    )
 
 
 def _mentions(text: str, words: list[str]) -> bool:
@@ -381,8 +410,13 @@ def cats(slug: str, fetch: Fetch, seen: Known | None = None) -> list[Job]:
     return out
 
 
-WORKDAY_MAX = 200  # jobs listed per company
-WORKDAY_DETAILS = 40  # detail pages read per company per run (remote/contract, new only)
+WORKDAY_MAX = 200  # matching jobs listed per company
+WORKDAY_DETAILS = 40  # detail pages read per company per run (new jobs, titles you'd keep)
+WORKDAY_SEARCHES = 3  # topic words searched one at a time (Workday takes one search text)
+WORKDAY_PAUSE = 0.5  # seconds between requests to one company's Workday site
+_WORKDAY_REMOTE = re.compile(r"\bremote\b", re.I)
+_WORKDAY_CONTRACT = re.compile(r"\b(contract\w*|contingent|temporary|temp|fixed[\s-]term)\b", re.I)
+_WORKDAY_ID = re.compile(r"_([A-Za-z0-9][A-Za-z0-9.-]*)$")
 
 
 def _workday_posted(text: str, today: datetime | None = None) -> str | None:
@@ -397,60 +431,166 @@ def _workday_posted(text: str, today: datetime | None = None) -> str | None:
     return (day - timedelta(days=int(m.group(1)))).isoformat() if m else None
 
 
-def workday(slug: str, fetch: Fetch, seen: Known | None = None) -> list[Job]:
-    """{tenant}.{wdN}.myworkdayjobs.com/{site}: the jobs API needs the exact tenant, wd
-    number and site from a real career link. Details are read only for new postings that
-    look remote or contract."""
-    tenant, wd, site = slug.split("/", 2)
-    base = f"https://{tenant}.{wd}.myworkdayjobs.com"
-    api = f"{base}/wday/cxs/{tenant}/{site}"
-    postings: list[dict[str, Any]] = []
+def workday_id(path: str) -> str:
+    """The job id at the end of a Workday job path ('/job/Santa-Clara/Engineer_JR2031271'),
+    the same in every location it is posted in; "" if there is none."""
+    m = _WORKDAY_ID.search(path.rstrip("/"))
+    return m.group(1) if m else ""
+
+
+def _workday_facets(facets: Any, wanted: Wanted) -> dict[str, list[str]]:
+    """The site's own filters for remote and contract jobs, when you want those and the
+    site offers them: {facetParameter: [value ids]}. The first facet that fits each wins
+    (two facets are ANDed, which could hide everything)."""
+    out: dict[str, list[str]] = {}
+    todo = [(wanted.remote, _WORKDAY_REMOTE), (wanted.contract, _WORKDAY_CONTRACT)]
+    flat: list[dict[str, Any]] = []
+    stack = list(facets) if isinstance(facets, list) else []
+    while stack:  # some sites group facets (locationMainGroup holds the locations)
+        f = stack.pop(0)
+        if not isinstance(f, dict):
+            continue
+        values = [v for v in f.get("values") or [] if isinstance(v, dict)]
+        stack += [v for v in values if v.get("facetParameter")]
+        flat.append(f)
+    for on, rule in todo:
+        if not on:
+            continue
+        for f in flat:
+            param = str(f.get("facetParameter") or "")
+            ids = [
+                str(v["id"])
+                for v in f.get("values") or []
+                if isinstance(v, dict) and v.get("id") and not v.get("facetParameter")
+                and rule.search(str(v.get("descriptor") or ""))
+                and not re.search(r"\b(non|not|no)[\s-]", str(v.get("descriptor") or ""), re.I)
+            ]  # fmt: skip
+            if param and ids and param not in out:
+                out[param] = ids
+                break
+    return out
+
+
+def _workday_json(body: str) -> dict[str, Any]:
+    try:
+        data = json.loads(body)
+    except ValueError as exc:
+        raise PostingError("Workday site not readable (check the career link)") from exc
+    if not isinstance(data, dict):
+        raise PostingError("Workday site not readable (check the career link)")
+    return data
+
+
+def _workday_list(
+    api: str, fetch: Fetch, text: str, wanted: Wanted, room: int, wait: Callable[[], None]
+) -> list[dict[str, Any]]:
+    """Up to `room` postings for one search text, Workday filtering on its side."""
+    applied: dict[str, list[str]] = {}
+    out: list[dict[str, Any]] = []
     offset = total = 0
-    while offset < WORKDAY_MAX:
-        body = {"limit": 20, "offset": offset, "searchText": "", "appliedFacets": {}}
-        try:
-            data = json.loads(fetch(f"{api}/jobs", data=body))
-        except ValueError as exc:
-            raise PostingError("Workday site not readable (check the career link)") from exc
-        if not isinstance(data, dict):
-            raise PostingError("Workday site not readable (check the career link)")
+    first = True
+    while len(out) < room:
+        wait()
+        body = {"limit": 20, "offset": offset, "searchText": text, "appliedFacets": applied}
+        data = _workday_json(fetch(f"{api}/jobs", data=body))
+        if first:
+            first = False
+            applied = _workday_facets(data.get("facets"), wanted)
+            if applied:  # ask for the first page again, with the site's own filters
+                continue
         batch = data.get("jobPostings") or []
         if offset == 0:  # only the first page says how many there are
             total = int(data.get("total") or 0)
-        postings += batch
+        out += batch
         offset += 20
         if len(batch) < 20 or offset >= total:
             break
-    out = []
-    details = 0
-    for p in postings[:WORKDAY_MAX]:
-        path = str(p.get("externalPath") or "")
-        if not path:
+    return out[:room]
+
+
+def workday(
+    slug: str,
+    fetch: Fetch,
+    seen: Known | None = None,
+    wanted: Wanted | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[Job]:
+    """{tenant}.{wdN}.myworkdayjobs.com/{site}. The list is searched on Workday's side for
+    your topic words (one search each) and narrowed with the site's remote/contract filters
+    when you want those, up to WORKDAY_MAX jobs, a short pause between requests. It gives
+    only title, "N Locations" and "Posted 3 Days Ago", so new jobs whose title your rules
+    keep get their detail page (text, time type, location, posted date)."""
+    wanted = wanted or Wanted()
+    tenant, wd, site = slug.split("/", 2)
+    base = f"https://{tenant}.{wd}.myworkdayjobs.com"
+    api = f"{base}/wday/cxs/{tenant}/{site}"
+    asked = [0]
+
+    def wait() -> None:
+        if asked[0]:
+            sleep(WORKDAY_PAUSE)
+        asked[0] += 1
+
+    postings: dict[str, dict[str, Any]] = {}  # by job id: one job posted in many places
+    for text in wanted.words or ("",):
+        room = WORKDAY_MAX - len(postings)
+        if room <= 0:
+            break
+        for p in _workday_list(api, fetch, text, wanted, room, wait):
+            path = str(p.get("externalPath") or "")
+            if path:  # the same id and title in another place is the same job
+                key = f"{workday_id(path)}|{str(p.get('title') or '').lower()}"
+                postings.setdefault(key if workday_id(path) else path, p)
+    rows = list(postings.items())[:WORKDAY_MAX]
+
+    def likely(p: dict[str, Any]) -> bool:
+        where = f"{p.get('locationsText') or ''} {p.get('title') or ''}"
+        return bool(_WORKDAY_REMOTE.search(where) or _WORKDAY_CONTRACT.search(where))
+
+    todo = [
+        key
+        for key, p in sorted(rows, key=lambda kv: not likely(kv[1]))
+        if wanted.title_ok(str(p.get("title") or ""))
+        and (seen is None or not seen(f"{base}/{site}{p['externalPath']}"))
+    ][:WORKDAY_DETAILS]
+    info_for: dict[str, dict[str, Any]] = {}
+    for key in todo:
+        wait()
+        try:
+            data = json.loads(fetch(f"{api}{postings[key]['externalPath']}"))
+            info_for[key] = data.get("jobPostingInfo") or {}
+        except PostingError as exc:
+            if "429" in str(exc):  # "too many requests": the rest wait for the next run
+                break
+        except (ValueError, AttributeError):
             continue
-        url = f"{base}/{site}{path}"
+    out = []
+    for key, p in rows:
+        path = str(p["externalPath"])
         title = str(p.get("title") or "").strip()
         location = str(p.get("locationsText") or "")
-        kind, description, posted = "", "", _workday_posted(str(p.get("postedOn") or ""))
-        likely = "remote" in location.lower() or "contract" in title.lower()
-        if likely and (seen is None or not seen(url)) and details < WORKDAY_DETAILS:
-            details += 1
-            try:
-                info = json.loads(fetch(f"{api}{path}")).get("jobPostingInfo") or {}
-            except (PostingError, ValueError, AttributeError):
-                info = {}
-            kind = str(info.get("timeType") or "")
-            description = html_to_text(str(info.get("jobDescription") or ""))
+        posted = _workday_posted(str(p.get("postedOn") or ""))
+        info = info_for.get(key, {})
+        kind = str(info.get("timeType") or "")
+        description = html_to_text(str(info.get("jobDescription") or ""))
+        if info:
             location = str(info.get("location") or location)
+            extra = [str(x) for x in info.get("additionalLocations") or [] if x]
+            if extra:
+                location = "; ".join([location, *extra])
+            country = str((info.get("country") or {}).get("descriptor") or "")
+            if country and country.lower() not in location.lower():
+                location = f"{location}, {country}"
             if info.get("remoteType"):
                 location = f"{location} ({info['remoteType']})"
             posted = _iso_date(info.get("startDate")) or posted
         out.append(
             Job(
-                url=url,
+                url=f"{base}/{site}{path}",
                 title=title,
                 company=tenant.replace("-", " ").title(),
                 location=location or None,
-                remote=True if "remote" in location.lower() else None,
+                remote=True if _WORKDAY_REMOTE.search(location) else None,
                 job_type=_contract_label(title, kind, description),
                 date_posted=posted,
                 description=description,
@@ -473,8 +613,17 @@ READERS: dict[str, Callable[..., list[Job]]] = {
 READS_DETAILS = {"cats", "workday"}  # readers that skip detail pages for jobs already seen
 
 
-def read_board(portal: str, slug: str, fetch: Fetch, seen: Known | None = None) -> list[Job]:
-    """One company's jobs, from any of the hiring systems."""
+def read_board(
+    portal: str,
+    slug: str,
+    fetch: Fetch,
+    seen: Known | None = None,
+    wanted: Wanted | None = None,
+) -> list[Job]:
+    """One company's jobs, from any of the hiring systems. `seen`: jobs whose detail page
+    needn't be read again; `wanted`: what to search for where the system can (Workday)."""
+    if portal == "workday":
+        return workday(slug, fetch, seen, wanted)
     if portal in READS_DETAILS:
         return READERS[portal](slug, fetch, seen)
     return READERS[portal](slug, fetch)
@@ -499,11 +648,15 @@ def portal_jobs(
         if cfg.hours_old
         else None
     )
+    from jobhunt.discover import polite
+
+    gentle = polite(fetch)  # a few at a time; a timeout, 5xx or 429 is asked again
+    wanted = wanted_from(cfg)
     for entry in cfg.companies:
         portal, slug = entry.split(":", 1)
         label = f"{slug} careers ({portal})"
         try:
-            jobs = read_board(portal, slug, fetch)
+            jobs = read_board(portal, slug, gentle, wanted=wanted)
         except (PostingError, ValueError, KeyError) as exc:
             errors.append(f"{label}: couldn't read the job board ({exc})")
             continue

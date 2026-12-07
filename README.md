@@ -113,8 +113,10 @@ reads those lists directly, from eight systems: Greenhouse, Lever, Ashby, Workab
 SmartRecruiters, Paylocity, CATS (used by staffing agencies) and Workday. It never logs in
 anywhere, never fills in or sends an application, and asks politely: at most 8 requests at
 a time (one at a time for Workable), saying who it is (`JobHunter/1.0 (personal job
-search)`), with timeouts, and a site that answers "too many requests" (HTTP 429) is asked
-again after a pause, then left alone until the next run. A 429 never counts as "not found".
+search)`), with timeouts. A request that timed out, failed on the server (HTTP 5xx) or got
+"too many requests" (HTTP 429) is asked again after a pause (3 s, then 9 s); a site that
+keeps saying 429 is left alone until the next run. A 404 is never asked again (it means not
+found), and a 429 never counts as "not found".
 
 **How companies are found** (all by themselves):
 
@@ -148,9 +150,19 @@ A lookup that finds nothing is remembered for 30 days.
 config companies first, then the ones not checked for longest. Reading stops starting new
 companies after 10 minutes (`jobhunt companies check --minutes N`); the rest go first next
 time. A company whose list fails three runs in a row (an error or 404) becomes inactive.
-Every job is kept; Paylocity, SmartRecruiters and most Workday jobs come without their text,
-which is read when you add the job. When the same job is on a job board and on the
-company's own page, the company's posting is kept.
+Every job is kept; Paylocity and SmartRecruiters jobs come without their text, which is
+read when you add the job. When the same job is on a job board and on the company's own
+page, the company's posting is kept.
+
+**Workday** is slow (seconds per request) and its list gives only the title, "N Locations"
+and "Posted 3 Days Ago", so it is asked carefully: it searches on Workday's side for the
+topic words of your search terms (one search each, up to 3, e.g. `python`), uses the site's
+own Remote Type or contract filters when you set remote only or contract only and the site
+has them, and stops at 200 matching jobs a company, half a second between requests. New
+jobs whose title your skip-words keep get their detail page (the text, full or part time,
+locations with the country, the posting date), at most 40 a company a run; the first "too
+many requests" ends that for the run, and the rest come next time. One job posted in several
+places is one listing (its Workday job id, e.g. JR2031271).
 
 **On the board**: **Companies (N)** under Sources opens the list (search it; each shows its
 system, last check and jobs found). **Add career page link** takes any job-board link, the
