@@ -175,11 +175,13 @@ def scrape_rows(**_: Any) -> list[dict[str, Any]]:
 
 
 @pytest.fixture(autouse=True)
-def no_linkedin_pause(monkeypatch: pytest.MonkeyPatch) -> None:
-    """LinkedIn searches wait a few seconds between them; tests don't."""
-    from jobhunt import search
+def no_pauses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LinkedIn and Workday wait between requests, and a retry waits; tests don't."""
+    from jobhunt import discover, search, sources
 
     monkeypatch.setattr(search, "LINKEDIN_PAUSE", (0.0, 0.0))
+    monkeypatch.setattr(sources, "WORKDAY_PAUSE", 0.0)
+    monkeypatch.setattr(discover, "RETRY_PAUSE", 0.0)
 
 
 @pytest.fixture(autouse=True)

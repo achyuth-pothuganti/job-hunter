@@ -54,15 +54,24 @@ PORTAL_NAMES = {
 
 PER_HOST = {"workable.com": 1}  # Workable answers 429 quickly; the others take a few at once
 DEFAULT_PER_HOST = 4
-RETRY_PAUSE = 3.0  # seconds before trying a rate-limited address again (then 3x longer)
+RETRY_PAUSE = 3.0  # seconds before asking again after a 429, 5xx or timeout (then 3x longer)
 RETRIES = 2
+
+
+def worth_retrying(exc: Exception) -> bool:
+    """A timeout, a server error (HTTP 5xx) or "too many requests" (429) may pass; anything
+    else won't: a 404 means not found, a 403 means not allowed, and a name that doesn't
+    resolve won't start to."""
+    text = str(exc)
+    return bool(re.search(r"HTTP (429|5\d\d)\b|Timeout\b", text))
 
 
 def polite(fetch: Fetch) -> Fetch:
     """fetch, but with at most a few requests to each hiring system at once, and up to
-    RETRIES more tries, each after a longer pause, when a site says "too many requests"
-    (HTTP 429). A site that still says so is left alone for the rest of this round (make a
-    new one for the next)."""
+    RETRIES more tries, each after a longer pause, when a request timed out, the server
+    failed (HTTP 5xx) or said "too many requests" (HTTP 429); never after a 404. A site that
+    still says "too many requests" is left alone for the rest of this round (make a new
+    one for the next)."""
     gates: dict[str, threading.Semaphore] = {}
     resting: set[str] = set()
     lock = threading.Lock()
@@ -84,10 +93,11 @@ def polite(fetch: Fetch) -> Fetch:
                 try:
                     return fetch(url, **kw)
                 except PostingError as exc:
-                    if "HTTP 429" not in str(exc):
+                    if not worth_retrying(exc):
                         raise
                     if attempt > RETRIES:
-                        resting.add(key)
+                        if "HTTP 429" in str(exc):
+                            resting.add(key)
                         raise
                 time.sleep(RETRY_PAUSE * 3 ** (attempt - 1))  # 3 s, then 9 s
         raise AssertionError("unreachable")
