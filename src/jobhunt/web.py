@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt import config, resume
+from jobhunt import config, fill, resume
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
@@ -244,6 +244,8 @@ class Board:
         self._reveal = reveal or _reveal_in_finder
         self._scrape = scrape
         self._fetch = fetch
+        self.last_apply_id: int | None = None
+        self.origin = "http://127.0.0.1:8790"
         self.import_pause = 2.0  # seconds between job pages when adding many (tests: 0)
         self.app = App(cfg, ask_factory(), scrape=scrape, fetch=fetch, say=lambda _m: None)
         self._lock = threading.RLock()  # the board's own App: one request at a time
@@ -289,6 +291,14 @@ class Board:
                     return self.add_skill(body)
                 case "POST", ["resume", "skills", "remove"]:
                     return self.remove_skill(body)
+                case "POST", ["fill"]:
+                    return self.fill(body)
+                case "GET", ["answers"]:
+                    return self.answers()
+                case "POST", ["answers"]:
+                    return self.save_answers(body)
+                case "POST", ["extension"]:
+                    return self.show_extension()
         raise HttpError(HTTPStatus.NOT_FOUND, "No such action.")
 
     def _job(self, job_id: str) -> Job:
@@ -342,6 +352,7 @@ class Board:
             raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
         if job.resume_path:
             self._reveal(job.resume_path)
+        self.last_apply_id = job.id  # the Fill helper's default job
         return {"url": job.apply_url}
 
     def reveal(self, job: Job) -> dict[str, Any]:
@@ -352,6 +363,61 @@ class Board:
             raise HttpError(HTTPStatus.CONFLICT, "The resume file isn't there any more.")
         self._reveal(str(path))
         return {"ok": True}
+
+    # --- the Fill application helper ---------------------------------------------------
+
+    def fill(self, body: dict[str, Any]) -> dict[str, Any]:
+        """What the Chrome extension fills in. It never submits; you do."""
+        jobs = self.app.store.list(["ready", "scored", "applied", "interviewing"])
+        ready = [
+            {"id": j.id, "label": f"#{j.id} {j.company or ''}: {j.title}"[:90]}
+            for j in jobs
+            if j.status == "ready"
+        ]
+        job = None
+        if str(body.get("job_id") or "").isdigit():
+            job = self.app.store.get(int(body["job_id"]))
+        if job is None:
+            urls = [str(body.get("url") or ""), str(body.get("frame_url") or "")]
+            job = fill.match_job(jobs, urls)
+        if job is None and self.last_apply_id is not None:
+            job = self.app.store.get(self.last_apply_id)
+        base: dict[str, Any] = {"jobs": ready, "board": self.origin}
+        if job is None:
+            return base | {"needs_pick": True}
+        base["job"] = {"id": job.id, "label": f"#{job.id} {job.company or ''}: {job.title}"}
+        try:
+            self.app.check_can_apply(job)
+        except ApplyBlocked as exc:
+            return base | {"blocked": str(exc)}
+        master = self.app.master
+        try:
+            resume_file = fill.resume_file(job, master, self.cfg.tailored_dir)
+        except FileNotFoundError as exc:
+            return base | {"blocked": str(exc)}
+        return base | {
+            "profile": fill.profile(master),
+            "answers": fill.load_answers(self.cfg.root),
+            "resume": resume_file,
+        }
+
+    def answers(self) -> dict[str, Any]:
+        values = fill.load_answers(self.cfg.root)
+        return {
+            "fields": [
+                {"key": k, "label": label, "hint": hint, "value": values[k]}
+                for k, label, hint in fill.ANSWER_FIELDS
+            ]
+        }
+
+    def save_answers(self, body: dict[str, Any]) -> dict[str, Any]:
+        fill.save_answers(self.cfg.root, body.get("answers") or {})
+        return self.answers()
+
+    def show_extension(self) -> dict[str, Any]:
+        path = fill.write_extension(self.cfg.root, self.origin, self.token)
+        self._reveal(str(path))
+        return {"path": str(path)}
 
     # --- background work ---------------------------------------------------------------
 
@@ -610,6 +676,8 @@ def make_handler(board: Board, port: int) -> type[BaseHTTPRequestHandler]:
 def serve(port: int = 8790, open_browser: bool = True) -> None:
     cfg = config.load()
     board = Board(cfg, lambda: ClaudeCLI(model=cfg.model))
+    board.origin = f"http://127.0.0.1:{port}"
+    fill.write_extension(cfg.root, board.origin, board.token)  # keep its key current
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(board, port))
     url = f"http://127.0.0.1:{port}/"
     print(f"Job Hunter board: {url}  (Ctrl+C to stop)")

@@ -1,0 +1,155 @@
+"""What the "Fill application" helper puts into a job application form.
+
+The Chrome extension (src/jobhunt/extension) asks the board for: your contact details (from
+your master resume), your saved answers to common form questions, and the tailored resume for
+this job. It fills the form; you check it and press Submit yourself. Nothing here submits.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from jobhunt.db import Job
+
+# (key, label on the board, hint). Empty answers are never filled in.
+ANSWER_FIELDS: list[tuple[str, str, str]] = [
+    ("authorized_us", "Legally authorized to work in the US?", "Yes or No"),
+    ("need_sponsorship", "Need visa sponsorship now or in the future?", "Yes or No"),
+    ("work_authorization", "Work authorization / visa status", "e.g. US Citizen, Green Card, H-1B"),
+    ("employment_types", "Contract types you accept", "e.g. C2C, W2, 1099"),
+    ("hourly_rate", "Expected hourly rate", "e.g. 75"),
+    ("salary", "Expected yearly salary (if a form insists)", "e.g. 150000"),
+    ("years_experience", "Years of experience", "e.g. 12"),
+    ("notice", "Notice period / available to start", "e.g. 2 weeks"),
+    ("relocate", "Willing to relocate?", "Yes or No"),
+    ("city", "City", ""),
+    ("state", "State", "e.g. GA"),
+    ("zip", "ZIP code", ""),
+    ("country", "Country", "e.g. United States"),
+    ("github", "GitHub link", ""),
+    ("website", "Website / portfolio", ""),
+]
+ANSWER_KEYS = [k for k, _, _ in ANSWER_FIELDS]
+
+
+def answers_path(root: Path) -> Path:
+    return root / "answers.json"
+
+
+def load_answers(root: Path) -> dict[str, str]:
+    try:
+        saved = json.loads(answers_path(root).read_text())
+    except (OSError, ValueError):
+        saved = {}
+    return {k: str(saved.get(k) or "") for k in ANSWER_KEYS}
+
+
+def save_answers(root: Path, values: dict[str, Any]) -> dict[str, str]:
+    answers = {k: " ".join(str(values.get(k) or "").split())[:200] for k in ANSWER_KEYS}
+    path = answers_path(root)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(answers, f, indent=2)
+    tmp.replace(path)
+    return answers
+
+
+def profile(master: dict[str, Any]) -> dict[str, str]:
+    """Contact details as forms ask for them."""
+    name = " ".join(str(master.get("name") or "").split())
+    if name.isupper():
+        name = name.title()
+    first, _, last = name.partition(" ")
+    links = [str(x) for x in master.get("links") or []]
+
+    def link(pattern: str) -> str:
+        for x in links:
+            if re.search(pattern, x, re.I):
+                return x if x.startswith("http") else f"https://{x}"
+        return ""
+
+    return {
+        "full_name": name,
+        "first_name": first,
+        "last_name": last,
+        "email": str(master.get("email") or ""),
+        "phone": str(master.get("phone") or ""),
+        "linkedin": link(r"linkedin\.com"),
+        "github": link(r"github\.com"),
+        "location": str(master.get("location") or ""),
+    }
+
+
+_IDS = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{6,}", re.I)
+
+
+def _ids(url: str) -> set[str]:
+    return {m.lower() for m in _IDS.findall(url or "")}
+
+
+def match_job(jobs: list[Job], urls: list[str]) -> Job | None:
+    """The job whose posting this application page belongs to: same link, or the same job
+    id in the address (Dice's apply pages reuse the job-detail id)."""
+    wanted = [u for u in urls if u]
+    for job in jobs:
+        links = [job.url, job.url_direct or ""]
+        for u in wanted:
+            here = urlsplit(u)
+            for link in links:
+                there = urlsplit(link)
+                if (
+                    link
+                    and here.netloc == there.netloc
+                    and here.path.rstrip("/") == there.path.rstrip("/")
+                ):
+                    return job
+    for job in jobs:
+        ids = _ids(job.url) | _ids(job.url_direct or "")
+        if ids and any(ids & _ids(u) for u in wanted):
+            return job
+    return None
+
+
+def resume_file(job: Job, master: dict[str, Any], tailored_dir: Path) -> dict[str, str]:
+    """The tailored resume, named the way a recruiter expects ('Jane Doe Resume.docx')."""
+    if not job.resume_path:
+        raise FileNotFoundError(f"No tailored resume for #{job.id} yet: tailor it first.")
+    path = Path(job.resume_path).resolve()
+    if not path.is_relative_to(tailored_dir.resolve()) or not path.exists():
+        raise FileNotFoundError(f"The resume for #{job.id} isn't there any more: re-tailor it.")
+    name = profile(master)["full_name"] or "Resume"
+    safe = re.sub(r"[^A-Za-z0-9 .-]+", "", name).strip() or "Resume"
+    return {
+        "name": f"{safe} Resume.docx",
+        "type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "base64": base64.b64encode(path.read_bytes()).decode(),
+    }
+
+
+def extension_dir(root: Path) -> Path:
+    return root / "chrome-extension"
+
+
+def write_extension(root: Path, origin: str, key: str) -> Path:
+    """Copy the extension next to your data, with this board's address and key, so Chrome
+    can load it ('Load unpacked'). The key stays on your Mac, readable only by you."""
+    out = extension_dir(root)
+    out.mkdir(parents=True, exist_ok=True)
+    src = resources.files("jobhunt").joinpath("extension")
+    for item in src.iterdir():
+        if item.is_file() and item.name.endswith((".js", ".json", ".png", ".html")):
+            (out / item.name).write_bytes(item.read_bytes())
+    config = out / "config.js"
+    fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"const JOBHUNT = {json.dumps({'origin': origin, 'key': key})};\n")
+    os.chmod(out, 0o700)
+    return out

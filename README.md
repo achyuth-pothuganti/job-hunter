@@ -51,6 +51,20 @@ Offer** (and Closed). Drag a card to change its status. Click one for the detail
   + Add job; its job links are picked out and added the same way
 - **Find jobs**: runs the search in the background with live progress
 
+### Apply helper (Chrome, Edge, Brave, Arc)
+
+A toolbar button that fills a job application form for you: name, email, phone, LinkedIn,
+your saved answers (work authorization, sponsorship, rate, notice…) and the tailored resume
+for that job, attached as "Your Name Resume.docx". It never presses Submit, never answers
+demographic (EEO) questions, outlines what it filled in blue and required questions it left
+for you in orange, and refuses jobs below your ATS rule. After you submit, its *mark Applied*
+button records the date on your board.
+
+Set up once: board → **Apply helper** → *Show the extension folder*; in Chrome open
+`chrome://extensions`, turn on Developer mode, *Load unpacked* that folder, and pin the button.
+Fill in your answers in the same window. Then: **Apply…** on a job → the site's Apply button →
+the Job Hunter button. Keep `jobhunt ui` running while you apply. Safari can't run it.
+
 It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.
 
 ## Every day (terminal)

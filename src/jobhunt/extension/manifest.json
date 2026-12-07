@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Job Hunter: Fill application",
+  "version": "1.0",
+  "description": "Fills a job application form from your Job Hunter board (contact details, saved answers, tailored resume). You check it and press Submit yourself.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "*://*.dice.com/*",
+    "*://*.greenhouse.io/*",
+    "*://*.lever.co/*",
+    "*://*.ashbyhq.com/*",
+    "*://*.myworkdayjobs.com/*",
+    "*://*.workable.com/*",
+    "*://*.icims.com/*",
+    "*://*.smartrecruiters.com/*",
+    "*://*.jobvite.com/*",
+    "*://*.bamboohr.com/*",
+    "*://*.breezy.hr/*",
+    "*://*.recruitee.com/*",
+    "*://*.jazzhr.com/*",
+    "*://*.applytojob.com/*",
+    "*://*.ceipal.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Fill this application from Job Hunter" }
+}

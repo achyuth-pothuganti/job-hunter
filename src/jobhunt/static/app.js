@@ -385,9 +385,45 @@ async function startApply(d) {
   if (!r) return;
   if (/^https?:\/\//.test(r.url)) window.open(r.url, "_blank", "noopener");
   const done = await confirmBox("Your turn",
-    "The posting opened in a new tab and your tailored resume is shown in Finder. Fill in the form, attach the resume, read everything once and press Submit yourself. Did you submit it?",
+    "The posting opened in a new tab (your tailored resume is shown in Finder). Click the site's Apply button, then the Job Hunter button in Chrome's toolbar: it fills the form and attaches this resume. Read everything once and press Submit yourself. Did you submit it?",
     "Yes, I submitted", "Not yet");
   if (done) setStatus(d.id, "applied");
+}
+
+async function showHelper() {
+  const r = await attempt(() => api("answers"));
+  if (!r) return;
+  const inputs = new Map();
+  const save = async () => {
+    const answers = Object.fromEntries([...inputs].map(([k, el]) => [k, el.value]));
+    if (await attempt(() => api("answers", { answers }))) toast("Saved your answers");
+  };
+  const showFolder = async () => {
+    const res = await attempt(() => api("extension", {}));
+    if (res) toast("The extension folder is open in Finder");
+  };
+  $("helper-body").replaceChildren(
+    h("div", { class: "row", style: "display:flex;justify-content:space-between" },
+      h("h2", { text: "Apply helper" }),
+      h("button", { class: "ghost close", onclick: () => $("dlg-helper").close(), text: "×" })),
+    h("p", { class: "muted", text: "A Chrome button that fills a job application for you: your contact details, the answers below and the tailored resume for that job. It never presses Submit and skips demographic questions; you check the form and submit. It works on Dice, Greenhouse, Lever, Ashby, Workday and most company forms. It only fills jobs that meet your ATS rule." }),
+    h("h3", { text: "Set up once (Chrome, Edge, Brave or Arc)" }),
+    h("ol", { class: "steps" },
+      h("li", {}, "Click ", h("button", { class: "secondary small", onclick: showFolder, text: "Show the extension folder" }), " (it opens in Finder)."),
+      h("li", { text: "In Chrome, go to chrome://extensions and turn on Developer mode (top right)." }),
+      h("li", { text: "Click Load unpacked and choose that chrome-extension folder." }),
+      h("li", { text: "Pin it: puzzle-piece icon in the toolbar → pin “Job Hunter: Fill application”." })),
+    h("p", { class: "muted", text: "To apply: on the board click Apply… on a job, click the site's Apply button, then the Job Hunter button. Keep this board running (jobhunt ui) while you apply. Safari can't run it." }),
+    h("h3", { text: "Your answers for application forms" }),
+    h("p", { class: "muted", text: "Filled in only where a form asks. Leave a box empty to answer that question yourself each time." }),
+    h("div", { class: "answers" }, r.fields.map((f) => {
+      const input = h("input", { type: "text", value: f.value, placeholder: f.hint || "" });
+      inputs.set(f.key, input);
+      return h("label", {}, h("span", { text: f.label }), input);
+    })),
+    h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save answers" })),
+  );
+  $("dlg-helper").showModal();
 }
 
 async function showResume() {
@@ -530,6 +566,7 @@ $("btn-run").addEventListener("click", async () => {
   if (ok) runTask("run");
 });
 $("btn-resume").addEventListener("click", showResume);
+$("btn-helper").addEventListener("click", showHelper);
 $("scrim").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawer").hidden && !document.querySelector("dialog[open]")) closeDrawer(); });
 for (const id of ["q", "f-remote", "f-contract", "f-closed"]) $(id).addEventListener("input", renderBoard);

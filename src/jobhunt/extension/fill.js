@@ -1,0 +1,246 @@
+// Job Hunter: fills the application form on this page (and only when you click the button).
+// It fills contact details, your saved answers and the tailored resume, highlights what it
+// filled, and never presses Submit. Demographic (EEO) questions are always left to you.
+(() => {
+  const BLUE = "2px solid #3b82f6";
+  const ORANGE = "2px solid #f59e0b";
+  const isTop = window === window.top;
+
+  // --- reading the form ----------------------------------------------------------------
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return s.visibility !== "hidden" && s.display !== "none" && (r.width > 0 || r.height > 0 || el.type === "file");
+  };
+  const textOf = (el) => (el ? (el.innerText || el.textContent || "") : "").replace(/\s+/g, " ").trim();
+  function describe(el) {
+    const parts = [];
+    if (el.labels) for (const l of el.labels) parts.push(textOf(l));
+    const by = el.getAttribute("aria-labelledby");
+    if (by) for (const id of by.split(/\s+/)) parts.push(textOf(document.getElementById(id)));
+    parts.push(el.getAttribute("aria-label"), el.placeholder, el.name, el.id, el.getAttribute("autocomplete"),
+      el.getAttribute("data-automation-id"));
+    if (!parts.some((p) => p && p.length > 2)) {
+      const box = el.closest("label, fieldset, [role=group], .field, .form-group, li, div");
+      if (box) parts.push(textOf(box).slice(0, 200));
+    }
+    return parts.filter(Boolean).join(" | ").toLowerCase();
+  }
+  const SKIP = /gender|race|ethnic|veteran|disabilit|hispanic|latino|pronoun|sexual|orientation|password|captcha|search|coupon|promo/;
+  const EXCLUDE_NAME = /company|employer|user ?name|reference|school|university|file|manager|recruiter|referr|emergency|contact person/;
+
+  // [answer key, test on the field's description]; earlier rules win.
+  const RULES = [
+    ["email", (d, el) => el.type === "email" || /e-?mail/.test(d)],
+    ["phone", (d, el) => el.type === "tel" || /phone|mobile|cell/.test(d)],
+    ["first_name", (d) => /first.?name|given.?name|fname/.test(d)],
+    ["last_name", (d) => /last.?name|surname|family.?name|lname/.test(d)],
+    ["linkedin", (d) => /linked.?in/.test(d)],
+    ["github", (d) => /github/.test(d)],
+    ["website", (d) => /website|portfolio|personal (site|url|page)/.test(d)],
+    ["full_name", (d) => /full.?name|legal name|your name|candidate name|^name\b|\bname\s*\*?$/.test(d) && !EXCLUDE_NAME.test(d)],
+    ["need_sponsorship", (d) => /sponsor/.test(d)],
+    ["authorized_us", (d) => /authori[sz]ed to work|legally (authori|eligible|able)|eligible to work|right to work/.test(d)],
+    ["work_authorization", (d) => /work authori[sz]ation|visa (status|type)|immigration status|citizenship status/.test(d)],
+    ["relocate", (d) => /relocat/.test(d)],
+    ["notice", (d) => /notice period|start date|available to start|earliest start|when can you start|availability/.test(d)],
+    ["employment_types", (d) => /employment type|tax term|engagement type|c2c|corp.to.corp|w-?2|1099/.test(d)],
+    ["hourly_rate", (d) => /hourly|bill rate|pay rate|\brate\b/.test(d)],
+    ["salary", (d) => /salary|compensation|pay expectation|desired pay|expected pay/.test(d)],
+    ["years_experience", (d) => /(total|overall|professional) (years of )?experience|years of (professional )?experience\s*\*?\??\s*$|how many years of experience do you have/.test(d)],
+    ["zip", (d) => /zip|postal/.test(d)],
+    ["city", (d) => /\bcity\b|\btown\b/.test(d)],
+    ["state", (d) => /\bstate\b|province/.test(d) && !/statement/.test(d)],
+    ["country", (d) => /country/.test(d)],
+    ["location", (d) => /location|current address|where.*(live|located|based)/.test(d)],
+  ];
+  const YES_NO = new Set(["authorized_us", "need_sponsorship", "relocate"]);
+
+  function valueFor(key, data) {
+    const p = data.profile || {};
+    const a = data.answers || {};
+    if (key === "location") return p.location || [a.city, a.state].filter(Boolean).join(", ");
+    if (key === "salary") return a.salary;
+    if (key === "github") return a.github || p.github;
+    return p[key] !== undefined && p[key] !== "" ? p[key] : a[key];
+  }
+
+  // --- writing (works with React/Angular forms too) ---------------------------------------
+  function setValue(el, value) {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    for (const t of ["input", "change", "blur"]) el.dispatchEvent(new Event(t, { bubbles: true }));
+  }
+  function pickOption(select, answer) {
+    const want = String(answer).toLowerCase();
+    const opts = [...select.options].filter((o) => o.value !== "" && !/select|choose|--/.test(o.text.toLowerCase()));
+    const hit = opts.find((o) => o.text.trim().toLowerCase() === want)
+      || opts.find((o) => o.text.toLowerCase().startsWith(want))
+      || (want.length > 2 && opts.find((o) => o.text.toLowerCase().includes(want)));
+    if (!hit) return false;
+    setValue(select, hit.value);
+    return true;
+  }
+  function attachResume(input, file) {
+    const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], file.name, { type: file.type }));
+    input.files = dt.files;
+    for (const t of ["input", "change"]) input.dispatchEvent(new Event(t, { bubbles: true }));
+    return input.files.length === 1;
+  }
+
+  function fillForm(data) {
+    const done = [];
+    let resumeAttached = false;
+    const fields = [...document.querySelectorAll("input, textarea, select")].filter(
+      (el) => !el.disabled && !el.readOnly && el.type !== "hidden" && el.type !== "password" && visible(el),
+    );
+    // Resume upload.
+    const files = fields.filter((el) => el.type === "file");
+    const resumeInput = files.find((el) => /resume|cv\b|curriculum/.test(describe(el)) && !/cover/.test(describe(el)))
+      || files.find((el) => !/cover|photo|image|transcript/.test(describe(el)));
+    if (resumeInput && data.resume && resumeInput.files.length === 0) {
+      try { resumeAttached = attachResume(resumeInput, data.resume); } catch { resumeAttached = false; }
+      if (resumeAttached) { resumeInput.style.outline = BLUE; done.push("resume"); }
+    }
+    // Text boxes and dropdowns.
+    for (const el of fields) {
+      if (el.type === "file" || el.type === "checkbox" || el.type === "radio") continue;
+      const d = describe(el);
+      if (!d || SKIP.test(d)) continue;
+      if (el.tagName !== "SELECT" && el.value.trim()) continue; // already filled: leave it
+      const rule = RULES.find(([, test]) => test(d, el));
+      if (!rule) continue;
+      const value = valueFor(rule[0], data);
+      if (!value) continue;
+      const ok = el.tagName === "SELECT"
+        ? (el.selectedIndex <= 0 || !el.value) && pickOption(el, value)
+        : (setValue(el, value), true);
+      if (ok) { el.style.outline = BLUE; done.push(rule[0]); }
+    }
+    // Yes/No radio questions (authorized, sponsorship, relocate).
+    const groups = new Map();
+    for (const r of fields.filter((el) => el.type === "radio" && el.name)) {
+      if (!groups.has(r.name)) groups.set(r.name, []);
+      groups.get(r.name).push(r);
+    }
+    for (const radios of groups.values()) {
+      if (radios.some((r) => r.checked)) continue;
+      const box = radios[0].closest("fieldset, [role=radiogroup], [role=group], .field, .form-group, li") || radios[0].parentElement;
+      const question = textOf(box).toLowerCase();
+      if (SKIP.test(question)) continue;
+      const rule = RULES.find(([key, test]) => YES_NO.has(key) && test(question, radios[0]));
+      const answer = rule && String(valueFor(rule[0], data) || "").toLowerCase();
+      if (!answer) continue;
+      const choice = radios.find((r) => describe(r).split(" | ").some((t) => t.trim().startsWith(answer)));
+      if (choice) { choice.click(); choice.style.outline = BLUE; done.push(rule[0]); }
+    }
+    // Required questions still empty: orange, for you to answer.
+    let open = 0;
+    for (const el of fields) {
+      const required = el.required || el.getAttribute("aria-required") === "true";
+      const empty = el.type === "file" ? el.files.length === 0 : el.type === "radio" || el.type === "checkbox" ? false : !String(el.value || "").trim();
+      if (required && empty) { el.style.outline = ORANGE; open += 1; }
+    }
+    return { count: done.length, resumeAttached, hasResumeInput: Boolean(resumeInput), open };
+  }
+
+  // --- the panel -------------------------------------------------------------------------
+  function panel() {
+    document.getElementById("jobhunt-fill-panel")?.remove();
+    const host = document.createElement("div");
+    host.id = "jobhunt-fill-panel";
+    host.style.cssText = "position:fixed;top:12px;right:12px;z-index:2147483647;";
+    const root = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = `
+      .p{font:13px/1.45 -apple-system,system-ui,sans-serif;width:340px;background:#fff;color:#1f2330;
+        border:1px solid #d7dbe6;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.18);padding:14px 16px}
+      b.t{font-size:14px} .m{color:#5b6275;margin:6px 0} .ok{color:#1a7f37} .warn{color:#b45309} .bad{color:#b91c1c}
+      button{font:inherit;border-radius:8px;border:1px solid #c9cede;background:#f4f6fb;padding:6px 10px;cursor:pointer;margin:8px 6px 0 0}
+      button.pri{background:#3b5bdb;color:#fff;border-color:#3b5bdb} select{font:inherit;width:100%;margin-top:6px;padding:4px}
+      .x{float:right;border:0;background:none;font-size:18px;margin:0;padding:0 2px;line-height:1}`;
+    const box = document.createElement("div");
+    box.className = "p";
+    root.append(style, box);
+    document.documentElement.append(host);
+    return box;
+  }
+  const el = (tag, props = {}, ...kids) => {
+    const n = document.createElement(tag);
+    Object.assign(n, props);
+    n.append(...kids.filter(Boolean));
+    return n;
+  };
+  const ask = (msg) => new Promise((resolve) => chrome.runtime.sendMessage(msg, resolve));
+
+  function jobPicker(data, onPick) {
+    if (!data.jobs || !data.jobs.length) return null;
+    const sel = el("select", {});
+    sel.append(el("option", { value: "", textContent: "Pick the job you're applying for…" }));
+    for (const j of data.jobs) sel.append(el("option", { value: String(j.id), textContent: j.label, selected: data.job && j.id === data.job.id }));
+    sel.addEventListener("change", () => sel.value && onPick(sel.value));
+    return sel;
+  }
+
+  async function run(jobId) {
+    const reply = await ask({ type: "data", jobId });
+    const fieldCount = document.querySelectorAll("input:not([type=hidden]), textarea, select").length;
+    if (!reply || !reply.ok) {
+      if (isTop) { const p = panel(); p.append(el("b", { className: "t", textContent: "Job Hunter" }), el("div", { className: "m bad", textContent: reply ? reply.error : "No answer from the extension." })); }
+      return;
+    }
+    const data = reply.data;
+    if (fieldCount < 2) {
+      // No form in this frame. The top page says so, unless a form inside a frame answers.
+      if (!isTop) return;
+      setTimeout(() => {
+        if (window.__jobhuntFrameFilled) return;
+        const p = panel();
+        p.append(el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
+          el("b", { className: "t", textContent: "Job Hunter" }),
+          el("div", { className: "m", textContent: "No application form on this page yet. Click the site's Apply button first, then click the Job Hunter button again." }));
+      }, 1500);
+      return;
+    }
+    if (!isTop) window.top.postMessage({ jobhunt: "filled" }, "*");
+    const p = panel();
+    const close = el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() });
+    p.append(close, el("b", { className: "t", textContent: "Job Hunter" }));
+    if (data.needs_pick || !data.job) {
+      p.append(el("div", { className: "m", textContent: "Which job is this application for?" }), jobPicker(data, run));
+      return;
+    }
+    p.append(el("div", { className: "m", textContent: data.job.label }));
+    if (data.blocked) {
+      p.append(el("div", { className: "m bad", textContent: `Not filled: ${data.blocked}` }), jobPicker(data, run));
+      return;
+    }
+    const r = fillForm(data);
+    p.append(
+      el("div", { className: "m ok", textContent: `Filled ${r.count} field${r.count === 1 ? "" : "s"} (outlined blue).` }),
+      el("div", { className: r.resumeAttached ? "m ok" : "m warn", textContent: r.resumeAttached
+        ? `Resume attached: ${data.resume.name}`
+        : r.hasResumeInput ? `Attach the resume yourself: ${data.resume.name} (Show resume in Finder on the board).`
+          : "No resume upload on this step; it may come on the next page (click the button again there)." }),
+      r.open ? el("div", { className: "m warn", textContent: `${r.open} required question${r.open === 1 ? "" : "s"} still empty (outlined orange): answer ${r.open === 1 ? "it" : "them"} yourself.` }) : null,
+      el("div", { className: "m", textContent: "Check every field, then press the site's Submit button yourself. Demographic questions are always left to you." }),
+    );
+    const mark = el("button", { className: "pri", textContent: "I submitted it: mark Applied" });
+    mark.addEventListener("click", async () => {
+      mark.disabled = true;
+      const res = await ask({ type: "applied", jobId: data.job.id });
+      mark.replaceWith(el("div", { className: res && res.ok ? "m ok" : "m bad", textContent: res && res.ok ? `Marked #${data.job.id} applied on your board ✓` : `Couldn't mark it: ${res ? res.error : "no answer"}` }));
+    });
+    const again = el("button", { textContent: "Fill again", onclick: () => run(data.job.id) });
+    p.append(mark, again, el("div", { className: "m", textContent: "Wrong job?" }), jobPicker(data, run));
+  }
+
+  if (isTop && !window.__jobhuntListening) {
+    window.__jobhuntListening = true;
+    window.addEventListener("message", (e) => { if (e.data && e.data.jobhunt === "filled") window.__jobhuntFrameFilled = true; });
+  }
+  if (isTop) window.__jobhuntFrameFilled = false;
+  run(null);
+})();
