@@ -23,7 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from jobhunt import explore, tracking
+from jobhunt import explore, mail, tracking
 from jobhunt.app import App, RunSummary
 from jobhunt.config import Config
 
@@ -40,6 +40,7 @@ class DailyReport:
     tailored: int = 0
     ready: int = 0  # meet your ATS rule, not applied yet
     follow_ups: int = 0
+    suggestions: int = 0  # status updates suggested from your email
     lines: list[str] = field(default_factory=list)
 
     def headline(self) -> str:
@@ -49,6 +50,9 @@ class DailyReport:
             f"{self.ready} ready to apply" if self.ready else "",
             f"{self.follow_ups} follow-up{'s' if self.follow_ups != 1 else ''} due"
             if self.follow_ups
+            else "",
+            f"{self.suggestions} suggested update{'s' if self.suggestions != 1 else ''} from email"
+            if self.suggestions
             else "",
             f"{self.new_listings} new in Explore" if self.new_listings else "",
             f"{self.new_jobs} new on your board" if self.new_jobs else "",
@@ -95,6 +99,7 @@ def run(
     fetch: Callable[[str], str] | None = None,
     say: Callable[[str], None] = print,
     today: date | None = None,
+    mail_connect: mail.Connect | None = None,
 ) -> DailyReport:
     today = today or date.today()
     out = DailyReport()
@@ -139,6 +144,17 @@ def run(
                 out.ok = False
                 out.lines.append(f"Searches failed: {exc}")
                 say(out.lines[-1])
+        if find_jobs and mail.load_settings(app.cfg.root).ready:
+            said = len(out.lines)
+            try:
+                got = mail.check(app, listings, connect=mail_connect or mail.gmail, say=say)
+                out.suggestions = got.suggestions
+                out.lines.append(f"Gmail: {got.text()}")
+                out.lines += [f"Note: {e}" for e in got.errors]
+            except mail.MailError as exc:  # the rest of the run still counts
+                out.lines.append(f"Gmail check failed: {exc}")
+            for line in out.lines[said:]:
+                say(line)
         jobs = app.store.list()
         out.ready = sum(1 for j in jobs if j.status == "ready" and _passes(app, j))
         out.follow_ups = sum(

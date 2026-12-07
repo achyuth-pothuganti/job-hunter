@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from jobhunt import daily, explore, resume, tracking
+from jobhunt import daily, explore, mail, resume, tracking
 from jobhunt.app import App, ApplyBlocked
 from jobhunt.db import Job
 
@@ -138,6 +138,7 @@ def build(
             "almost": len(almost),
             "tailor": len(tailor),
         },
+        "suggestions": mail.suggestions(app),
         "explore": _explore(listings, {j.url for j in jobs}, today),
         "stats": tracking.stats(jobs, today),
         "morning": daily.last_report(cfg.root),

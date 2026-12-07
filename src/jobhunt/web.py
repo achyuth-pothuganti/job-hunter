@@ -26,7 +26,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt import claude_mcp, config, daily, discover, explore, fill, resume, today, tracking
+from jobhunt import (
+    claude_mcp,
+    config,
+    daily,
+    discover,
+    explore,
+    fill,
+    mail,
+    resume,
+    today,
+    tracking,
+)
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
@@ -258,6 +269,7 @@ class Board:
         self.launchctl: daily.Runner = daily._launchctl
         self.claude_desktop: Path | None = None  # tests: Claude Desktop's settings file
         self.claude_code: Path | None = None  # tests: Claude Code's settings file
+        self.mail_connect: mail.Connect = mail.gmail  # tests: a fake mail server
 
     def _task_app(self) -> tuple[App, ClaudeCLI | None]:
         ask = self._ask_factory()
@@ -332,6 +344,19 @@ class Board:
                     return self.save_adzuna(body)
                 case "GET", ["connections"]:
                     return self.connections()
+                case "GET", ["mail"]:
+                    return mail.public(self.cfg.root)
+                case "POST", ["mail"]:
+                    return self.save_mail(body)
+                case "POST", ["mail", "forget"]:
+                    mail.forget(self.cfg.root)
+                    return mail.public(self.cfg.root)
+                case "POST", ["mail", "check"]:
+                    return self.check_mail()
+                case "POST", ["suggestions", row_id, "accept"]:
+                    return self.accept_suggestion(row_id)
+                case "POST", ["suggestions", row_id, "dismiss"]:
+                    return self.dismiss_suggestion(row_id)
                 case "GET", ["companies"]:
                     return self.companies_state()
                 case "POST", ["companies"]:
@@ -399,7 +424,13 @@ class Board:
 
     def daily_run(self) -> dict[str, Any]:
         def work(app: App, task: Task) -> dict[str, Any]:
-            report = daily.run(app, self.listings, fetch=self._fetch, say=task.messages.append)
+            report = daily.run(
+                app,
+                self.listings,
+                fetch=self._fetch,
+                say=task.messages.append,
+                mail_connect=self.mail_connect,
+            )
             task.messages += report.lines[:1]  # the headline; the rest was said as it ran
             if not report.ok:
                 raise ValueError("the morning run didn't finish; see the messages above")
@@ -647,10 +678,55 @@ class Board:
 
     def connections(self) -> dict[str, Any]:
         return {
+            "gmail": mail.public(self.cfg.root),
             "claude": claude_mcp.status(
                 self.cfg, desktop=self.claude_desktop, code=self.claude_code
             ),
         }
+
+    def save_mail(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            mail.save_settings(
+                self.cfg.root, str(body.get("address") or ""), str(body.get("app_password") or "")
+            )
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        return mail.public(self.cfg.root)
+
+    def check_mail(self) -> dict[str, Any]:
+        if not mail.load_settings(self.cfg.root).ready:
+            raise HttpError(HTTPStatus.CONFLICT, "Add your Gmail address and app password first.")
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            try:
+                report = mail.check(
+                    app, self.listings, connect=self.mail_connect, say=task.messages.append
+                )
+            except mail.MailError as exc:
+                raise ValueError(str(exc)) from exc
+            task.messages.append(report.text())
+            task.messages += [f"Note: {e}" for e in report.errors]
+            return {"today": True, "suggestions": report.suggestions}
+
+        return self._start("Check Gmail", work)
+
+    def accept_suggestion(self, row_id: str) -> dict[str, Any]:
+        if not row_id.isdigit():
+            raise HttpError(HTTPStatus.NOT_FOUND, "No such suggestion.")
+        try:
+            job = mail.accept(self.app, int(row_id))
+        except KeyError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, str(exc.args[0])) from exc
+        except (ValueError, ApplyBlocked) as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
+        return {"job": card(job, self.cfg), "suggestions": mail.suggestions(self.app)}
+
+    def dismiss_suggestion(self, row_id: str) -> dict[str, Any]:
+        try:
+            mail.dismiss(self.cfg.root, int(row_id) if row_id.isdigit() else -1)
+        except KeyError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, str(exc.args[0])) from exc
+        return {"suggestions": mail.suggestions(self.app)}
 
     # --- background work ---------------------------------------------------------------
 

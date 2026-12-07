@@ -150,6 +150,31 @@ There is **no apply or submit tool**: Claude can record that you applied (your
 `min_ats_to_apply` rule still holds), but applying is done by you, in your browser.
 Tailoring through Claude follows the same honesty rules as everywhere else.
 
+### Gmail (read-only job sync)
+
+Settings → *Connections* → Gmail: your address and a Google **app password**
+(myaccount.google.com/apppasswords; needs 2-Step Verification; it isn't your Google
+password). It's kept in `~/JobHunt/mail.json` (readable only by you), never shown again,
+and *Forget* deletes it.
+
+- It reads your inbox over IMAP (SSL) with the mailbox opened **read-only** (EXAMINE) and
+  only searches and reads (`BODY.PEEK`, so nothing is even marked read). It never sends,
+  moves, flags or deletes mail.
+- The first check covers the last 14 days, then only new mail: with every morning run and
+  when you click *Check now*.
+- Emails are picked **without AI** first: from a hiring system (Greenhouse, Lever, Ashby,
+  Workable, SmartRecruiters, Dice, LinkedIn), from a company or recruiter on your board, or
+  with a subject like "application", "interview" or "unfortunately". Only those go to
+  Claude, which says what each is (confirmation, reply, interview, rejection, job alert,
+  unrelated) and which job it's about.
+- **Nothing changes by itself.** Today shows *Suggested updates* ("#37 Atash: looks like an
+  interview request (Dec 8)") with Accept and Dismiss. Accept updates the job the same way
+  the board does, so reply and interview dates and your stats stay right.
+- Job links in LinkedIn, Dice and Indeed alert emails go into Explore (source *Job alert
+  emails*); your title/company rules still hide what you don't want.
+- `~/JobHunt/mail.db` keeps only each job email's message id, date, sender, subject and the
+  suggestion. Email text is read for the moment and never stored.
+
 ## Every day (terminal)
 
 | Command | What it does |
@@ -189,6 +214,8 @@ Tailoring through Claude follows the same honesty rules as everywhere else.
 | `tailored/<id>-<company>-<title>.docx` | The resume for that job (and a `.txt` for paste-in forms) |
 | `Job Tracker.xlsx` | The spreadsheet. Rebuilt on every change, so edit status and notes with `jobhunt mark` / `note`, not in the sheet |
 | `jobs.db` | The data behind the spreadsheet |
+| `mail.json` | Your Gmail address and app password (only if you connect Gmail) |
+| `mail.db` | Job emails seen: id, date, sender, subject and the suggestion. No email text |
 
 ## How it stays honest
 

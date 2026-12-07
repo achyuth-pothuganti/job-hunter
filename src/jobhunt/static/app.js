@@ -519,11 +519,45 @@ function cmdBox(text) {
     h("button", { class: "ghost small", text: "Copy", onclick: () => copyText(text, "Copied: paste it into Terminal") }));
 }
 
+function gmailSection(g) {
+  const address = h("input", { type: "email", value: g.address || "", placeholder: "you@gmail.com", autocomplete: "off" });
+  const password = h("input", { type: "password", placeholder: g.ready ? "saved (type a new one to replace it)" : "16 letters", autocomplete: "new-password", spellcheck: "false" });
+  const save = async () => {
+    const r = await attempt(() => api("mail", { address: address.value, app_password: password.value }));
+    if (r) { toast("Saved. Click Check now to read your inbox."); showSettings("connections"); }
+  };
+  const forget = async () => {
+    if (!(await confirmBox("Forget the app password?", "Job Hunter stops reading your email. Suggestions already made stay until you answer them. You can also revoke the password at myaccount.google.com/apppasswords.", "Forget it"))) return;
+    if (await attempt(() => api("mail/forget", {}))) { toast("Forgotten"); showSettings("connections"); }
+  };
+  const check = async () => { if (await runTask("mail/check")) $("dlg-settings").close(); };
+  return [
+    h("h3", { text: "Gmail (read-only)" }),
+    h("p", { class: "muted", text: "Reads your inbox to suggest status updates (“#37 Atash: looks like an interview request”) and pulls job links from LinkedIn, Dice and Indeed alert emails into Explore. It opens the mailbox read-only and never sends, moves, marks or deletes anything, and it never changes a job by itself: you accept each suggestion on Today. Only the sender, subject and date of job emails are kept, never their text." }),
+    h("div", { class: "conn-row" },
+      statusDot(g.ready, `Connected: ${g.address}`, "Not connected"),
+      g.last_check && h("span", { class: "muted", text: `Last check ${g.last_check.replace("T", " ").slice(0, 16)}: ${g.last_summary || ""}` })),
+    h("ol", { class: "steps" },
+      h("li", { text: "Turn on 2-Step Verification for your Google account (needed for app passwords)." }),
+      h("li", {}, "Make an app password at ", h("a", { href: "https://myaccount.google.com/apppasswords", target: "_blank", rel: "noopener noreferrer", text: "myaccount.google.com/apppasswords" }), " (name it Job Hunter)."),
+      h("li", { text: "Paste it below. It's kept only on this Mac, in ~/JobHunt/mail.json (readable only by you), and never shown again." })),
+    h("div", { class: "form-grid" },
+      h("label", {}, "Gmail address", address),
+      h("label", {}, "App password", password)),
+    h("div", { class: "dlg-actions" },
+      g.ready && h("button", { class: "ghost", onclick: forget, text: "Forget" }),
+      g.ready && h("button", { class: "secondary", onclick: check, text: "Check now" }),
+      h("button", { class: "primary", onclick: save, text: "Save" })),
+    h("p", { class: "muted", text: "The first check reads the last 14 days; then only new mail, with every morning run and when you click Check now. Only emails that look like they're about your jobs are shown to Claude." }),
+  ];
+}
+
 SETTINGS_RENDER.connections = async () => {
   const r = await attempt(() => api("connections"));
   if (!r) return null;
   const c = r.claude;
   return [
+    ...gmailSection(r.gmail),
     h("h3", { text: "Claude (Desktop or Code)" }),
     h("p", { class: "muted", text: "Talk to your board from Claude: “what should I do today?”, “find remote Django contracts in Explore and add the best two”, “tailor #37”, “I had an interview with Atash”. It runs on this Mac only. Claude can't apply or submit anything: you still do that." }),
     h("div", { class: "conn-row" },
@@ -708,6 +742,14 @@ function mailto(i) {
   return `mailto:${to}?subject=${encodeURIComponent(i.draft.subject)}&body=${encodeURIComponent(i.draft.body)}`;
 }
 
+async function answerSuggestion(g, action) {
+  const r = await attempt(() => api(`suggestions/${g.id}/${action}`, {}));
+  if (!r) return;
+  if (action === "accept") toast(`#${g.job_id} is now ${g.status.replace("_", " ")}`);
+  await refresh();
+  loadToday();
+}
+
 function renderToday() {
   const d = todayData;
   const busy = state.task && state.task.state === "running";
@@ -765,6 +807,14 @@ function renderToday() {
       h("button", { class: "ghost small", onclick: () => select(i.id), text: "Details" }),
       h("button", { class: "ghost small", onclick: () => setStatus(i.id, "not_interested"), text: "Skip" }))));
 
+  const suggestions = (d.suggestions || []).map((g) => h("div", { class: "t-row" },
+    h("div", { class: "t-main" },
+      g.job_id ? h("a", { class: "linkish", href: "#", onclick: (ev) => { ev.preventDefault(); select(g.job_id); }, text: g.text }) : h("b", { text: g.text }),
+      h("div", { class: "sub", text: [`“${g.subject}”`, g.sender, g.reason].filter(Boolean).join(" · ") })),
+    h("div", { class: "t-btns" },
+      g.can_accept && h("button", { class: "primary small", onclick: () => answerSuggestion(g, "accept"), text: `Accept: ${g.status.replace("_", " ")}` }),
+      h("button", { class: "ghost small", onclick: () => answerSuggestion(g, "dismiss"), text: "Dismiss" }))));
+
   const e = d.explore;
   const exploreRows = e.top.map((l) => h("div", { class: "t-row" },
     h("div", { class: "t-main" },
@@ -784,6 +834,7 @@ function renderToday() {
   const nothing = !d.counts.follow_up && !d.counts.ready && !d.counts.almost && !d.counts.tailor;
   put($("today"),
     h("div", { class: "t-top" }, morning, stats),
+    suggestions.length > 0 && tSection("Suggested updates", "from your email: nothing changes until you accept", suggestions.length, suggestions.length, suggestions, ""),
     tSection("Follow up", "no answer 5 working days after you applied", d.counts.follow_up, d.follow_up.length, follow, "No follow-ups due."),
     tSection("Apply now", `meet your ${d.min_ats}% rule, newest postings first: contract roles fill fast`, d.counts.ready, d.ready.length, ready, "Nothing ready. Check the jobs below."),
     tSection("Almost there", `within 10 points of ${d.min_ats}%`, d.counts.almost, d.almost.length, almost, "None."),

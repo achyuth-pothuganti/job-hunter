@@ -46,6 +46,7 @@ SOURCES = {
     "dice": "Dice",
     "portals": "Company career pages",
     "adzuna": "Adzuna",
+    "alerts": "Job alert emails",
 }
 # Broad feeds (every remote job) are narrowed to software roles; searches are kept whole.
 SOFTWARE = re.compile(
@@ -935,6 +936,24 @@ def refresh(
     report.new, report.known = store.save(keep)
     store.log_refresh(report.text())
     return report
+
+
+def add_found(cfg: Config, store: ListingStore, items: Iterable[Listing]) -> tuple[int, int, int]:
+    """Listings found elsewhere (job links in alert emails, a results page you sent).
+    Your title/company rules hide some, as on a refresh. Returns (new, known, hidden)."""
+    rules = _rules_only(cfg)
+    keep: list[Listing] = []
+    hidden = 0
+    for item in items:
+        if not item.url.startswith(("https://", "http://")) or not item.title:
+            continue
+        item = _finish(item)
+        if drop_without_description(drop_reason(item.as_job(), None, rules)):
+            hidden += 1
+            continue
+        keep.append(item)
+    new, known = store.save(keep)
+    return new, known, hidden
 
 
 def _rules_only(cfg: Config) -> Config:

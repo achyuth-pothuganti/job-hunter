@@ -314,3 +314,4 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .cmd { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 .cmd code { flex: 1; font-size: 12px; background: var(--sunken); padding: 6px 8px; border-radius: 6px; overflow-x: auto; white-space: nowrap; }
 .tab-pane .bad { color: var(--bad); }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
