@@ -869,6 +869,7 @@ function jobLine(i, ...extra) {
       i.fit !== null && i.fit !== undefined && h("span", { class: "pill", text: `Fit ${i.fit}` }),
       i.salary && h("span", { class: "chip", text: i.salary }),
       i.posted_days !== null && i.posted_days !== undefined && h("span", { class: `chip${i.posted_days <= 2 ? " on" : ""}`, text: ago(i.posted_days) }),
+      ...(i.flags || []).map((g) => h("span", { class: "chip warn", title: `${GHOST_HINTS[g] || ""}. Check the posting is still open before you apply.`, text: g })),
       ...extra));
 }
 
@@ -1060,6 +1061,7 @@ function filterBody() {
     workplace: list("workplace"), kind: list("kind"), level: list("level"), source: list("source"),
     days: ex.days, pay: $("ex-pay").checked, software: $("ex-soft").checked,
     hide_excluded: $("ex-rules").checked, hide_board: $("ex-hide-board").checked,
+    hide_agency: $("ex-hide-agency").checked, hide_ghost: $("ex-hide-ghost").checked,
     company: ex.company || $("ex-company").value, hide_companies: $("ex-hide-co").value,
     sort: $("ex-sort").value,
   };
@@ -1128,7 +1130,7 @@ function renderExploreSide() {
     class: ex.days === n ? "on" : "", text: `${label} · ${(f.days[String(n)] || 0).toLocaleString()}`,
     onclick: () => { ex.days = n; searchExplore(true); },
   })));
-  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
+  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
   $("ex-top-co").replaceChildren(...f.company.map(([name, n]) => h("button", {
     class: ex.company === name ? "on" : "", text: `${name} · ${n}`,
     onclick: () => { ex.company = ex.company === name ? "" : name; $("ex-company").value = ""; searchExplore(true); },
@@ -1169,6 +1171,8 @@ function exploreRow(l) {
         l.salary && h("span", { class: "chip", text: l.salary }),
         l.search && h("span", { class: "chip", text: `search: ${l.search}` }),
         l.excluded && h("span", { class: "chip warn", title: "Your excluded titles/companies in Settings", text: `excluded: ${l.excluded}` }),
+        l.agency && h("span", { class: "chip", title: `Looks like a staffing agency: ${l.agency}`, text: "Agency" }),
+        ...(l.ghost || []).map((g) => h("span", { class: "chip warn", title: GHOST_HINTS[g] || "", text: g })),
       )),
     h("div", { class: "side" },
       h("span", { text: `${ageText(l)} · ${ex.meta.sources[l.source] || l.source}` }),
@@ -1198,7 +1202,12 @@ function updateAddButton() {
 }
 
 // --- Explore filters: nothing is on until you pick it; your picks are remembered --------
-const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board"];
+const GHOST_HINTS = {
+  Reposted: "The same company and title came back after being gone, or it is on several of the company's own boards",
+  Old: "Posted more than 45 days ago, or open in Explore that long",
+  "Possibly evergreen": "A standing ad (talent pool, general application) rather than one opening",
+};
+const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost"];
 const FILTER_TEXTS = ["ex-q", "ex-loc", "ex-company", "ex-hide-co"];
 const FILTER_KEY = "jobhunt-explore-filters-v2";
 

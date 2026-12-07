@@ -37,6 +37,7 @@ from jobhunt import (
     mail,
     resume,
     settings_file,
+    signals,
     today,
     tracking,
 )
@@ -545,6 +546,7 @@ class Board:
     def explore_state(self) -> dict[str, Any]:
         """Explore's page: everything but the listings (those come 50 at a time)."""
         has_resume = self.listings.use_resume(explore.your_resume(self.cfg))
+        self.listings.use_agencies(signals.load_agencies(self.cfg.root))
         az = explore.load_adzuna(self.cfg.root)
         return {
             "count": self.listings.count(),

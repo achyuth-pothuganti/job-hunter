@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from jobhunt import crawl, discover, ranking, search
+from jobhunt import crawl, discover, ranking, search, signals
 from jobhunt import sources as sources_mod
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
@@ -112,6 +112,9 @@ class Listing:
     match: int | None = None  # how much of your resume it mentions, 0-100
     apply_url: str = ""  # the company's own apply link, when the job board gives it
     job_key: str = ""  # the hiring system's own job id, when it has one (dedupe key)
+    agency: str = ""  # why it looks like a staffing agency's listing ("" = it doesn't)
+    reposted: bool = False  # came back after being gone, or on several company boards
+    evergreen: bool = False  # "Talent Pool", "General Application"...
     found: str = ""
     seen: str = ""
 
@@ -152,6 +155,7 @@ def _finish(item: Listing) -> Listing:
         salary=item.salary,
     ).items():
         setattr(item, key, value)
+    item.evergreen = signals.evergreen(item.title)
     return item
 
 
@@ -749,6 +753,15 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS history (
+    key     TEXT PRIMARY KEY,
+    first   TEXT NOT NULL,
+    last    TEXT NOT NULL,
+    url     TEXT NOT NULL DEFAULT '',
+    posted  TEXT NOT NULL DEFAULT '',
+    hosts   TEXT NOT NULL DEFAULT '',
+    reposts INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS probes (
     name    TEXT PRIMARY KEY,
     checked TEXT NOT NULL,
@@ -759,6 +772,7 @@ COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
     "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
     "software", "excluded", "workplace", "kinds", "level", "pay_value", "match", "apply_url",
+    "agency", "reposted", "evergreen",
 )  # fmt: skip
 NEW_LISTING_COLUMNS = (
     ("software", "INTEGER NOT NULL DEFAULT 1"),
@@ -769,6 +783,9 @@ NEW_LISTING_COLUMNS = (
     ("pay_value", "REAL"),
     ("match", "INTEGER"),
     ("apply_url", "TEXT NOT NULL DEFAULT ''"),
+    ("agency", "TEXT NOT NULL DEFAULT ''"),
+    ("reposted", "INTEGER NOT NULL DEFAULT 0"),
+    ("evergreen", "INTEGER NOT NULL DEFAULT 0"),
 )
 SEARCH_SCHEMA = """
 CREATE INDEX IF NOT EXISTS listings_age ON listings (COALESCE(NULLIF(posted, ''), found));
@@ -796,7 +813,7 @@ CREATE TRIGGER IF NOT EXISTS listings_fts_au AFTER UPDATE OF title, company, loc
     VALUES (new.id, new.title, new.company, new.location, new.description);
 END;
 """
-SEARCH_VERSION = "2"  # bump to work out the search columns again for stored listings
+SEARCH_VERSION = "3"  # bump to work out the search columns again for stored listings
 
 
 class ListingStore:
@@ -813,6 +830,7 @@ class ListingStore:
                 self._conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
         self._conn.executescript(SEARCH_SCHEMA)
         self.matcher: ranking.Matcher | None = None  # set by use_resume()
+        self.agencies = signals.Agencies()  # text rules only, until use_agencies()
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(companies)")}
         for name, decl in (
             ("status", "TEXT NOT NULL DEFAULT 'active'"),
@@ -845,9 +863,27 @@ class ListingStore:
                     for r in rows
                 ],
             )  # fmt: skip
+            more = c.execute(
+                "SELECT id, url, source, company, title, posted, found, seen FROM listings"
+            ).fetchall()
+            c.executemany(
+                "UPDATE listings SET evergreen = ? WHERE id = ?",
+                [(int(signals.evergreen(r["title"])), r["id"]) for r in more],
+            )
+            c.executemany(  # what Explore has seen so far starts the repost history
+                "INSERT OR IGNORE INTO history (key, first, last, url, posted, hosts) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (dedupe_key(r["company"], r["title"]), r["found"], r["seen"], r["url"],
+                     r["posted"], (urlsplit(r["url"]).hostname or "")
+                     if r["source"] == "portals" else "")
+                    for r in more
+                    if r["company"]
+                ],
+            )  # fmt: skip
             c.execute("INSERT INTO listings_fts (listings_fts) VALUES ('rebuild')")
             c.execute("INSERT OR REPLACE INTO meta VALUES ('search_version', ?)", (SEARCH_VERSION,))
-            c.execute("DELETE FROM meta WHERE key = 'match_for'")  # match again
+            c.execute("DELETE FROM meta WHERE key IN ('match_for', 'agency_for')")  # again
 
     # --- your resume match ------------------------------------------------------------
 
@@ -872,6 +908,61 @@ class ListingStore:
             c.execute("INSERT OR REPLACE INTO meta VALUES ('match_for', ?)", (mark,))
         return self.matcher is not None
 
+    def use_agencies(self, names: list[str] | tuple[str, ...]) -> None:
+        """Mark staffing agencies' listings with your known-agencies list; every stored
+        listing is marked again only when the list (or the rules' version) changed."""
+        self.agencies = signals.Agencies(names)
+        mark = self.agencies.fingerprint()
+        if self.get_meta("agency_for") == mark:
+            return
+        with self._lock, self._conn as c:
+            rows = c.execute(
+                "SELECT id, url, company, substr(description, 1, 6000) AS text FROM listings"
+            ).fetchall()
+            c.executemany(
+                "UPDATE listings SET agency = ? WHERE id = ?",
+                [(self.agencies.reason(r["url"], r["company"], r["text"]), r["id"]) for r in rows],
+            )
+            c.execute("INSERT OR REPLACE INTO meta VALUES ('agency_for', ?)", (mark,))
+
+    def _history(self, c: sqlite3.Connection, item: Listing, url: str, today: str) -> bool:
+        """Note this posting in the history (which outlives listings) and say whether it
+        looks reposted: back with a new link or date after GONE_DAYS away, or on more than
+        one of the company's own boards."""
+        if not item.company:
+            return False
+        key = dedupe_key(item.company, item.title)
+        host = (urlsplit(url).hostname or "") if item.source == "portals" else ""
+        h = c.execute("SELECT * FROM history WHERE key = ?", (key,)).fetchone()
+        if h is None:
+            c.execute(
+                "INSERT INTO history (key, first, last, url, posted, hosts) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (key, today, today, url, item.posted, host),
+            )
+            return False
+        away = (date.fromisoformat(today) - timedelta(days=signals.GONE_DAYS)).isoformat()
+        changed = url != h["url"] or bool(
+            item.posted and h["posted"] and item.posted != h["posted"]
+        )
+        reposts = h["reposts"] + int(h["last"] < away and changed)
+        hosts = set(h["hosts"].split()) | ({host} if host else set())
+        c.execute(
+            "UPDATE history SET last = ?, url = ?, posted = CASE WHEN ? != '' THEN ? ELSE posted "
+            "END, hosts = ?, reposts = ? WHERE key = ?",
+            (today, url, item.posted, item.posted, " ".join(sorted(hosts)), reposts, key),
+        )
+        return reposts > 0 or len(hosts) > 1
+
+    def history_flag(self, company: str, title: str) -> bool:
+        """Has this company's job with this title been reposted (for Today)?"""
+        with self._lock:
+            h = self._conn.execute(
+                "SELECT reposts, hosts FROM history WHERE key = ?",
+                (dedupe_key(company, title),),
+            ).fetchone()
+        return bool(h) and (h["reposts"] > 0 or len(h["hosts"].split()) > 1)
+
     def _recheck_us(self) -> None:
         """Listings once marked not open to the US by an older, stricter rule."""
         with self._lock, self._conn as c:
@@ -888,6 +979,8 @@ class ListingStore:
         with self._lock, self._conn as c:
             for item in items:
                 url = normalize_url(item.url)
+                item.agency = self.agencies.reason(url, item.company, item.description)
+                item.reposted = self._history(c, item, url, today)
                 same_title = dedupe_key(item.company, item.title)
                 # A hiring system's own job id tells jobs with the same title apart (and one
                 # job posted in several places is one job).
@@ -919,16 +1012,18 @@ class ListingStore:
                 if row is not None:
                     c.execute(
                         "UPDATE listings SET seen = ?, posted = CASE WHEN ? != '' THEN ? "
-                        "ELSE posted END, software = ?, excluded = ? WHERE id = ?",
+                        "ELSE posted END, software = ?, excluded = ?, reposted = ? WHERE id = ?",
                         (
                             today,
                             item.posted,
                             item.posted,
                             int(item.software),
                             item.excluded,
+                            int(item.reposted),
                             row["id"],
                         ),
                     )
+                    self._more_text(c, row["id"], item)
                     known += 1
                     continue
                 values = {
@@ -939,6 +1034,8 @@ class ListingStore:
                     "contract": int(item.contract),
                     "us_ok": int(item.us_ok),
                     "software": int(item.software),
+                    "reposted": int(item.reposted),
+                    "evergreen": int(item.evergreen),
                     "match": self.matcher.score(item.title, item.description)
                     if self.matcher
                     else None,
@@ -954,7 +1051,31 @@ class ListingStore:
                 new += 1
             oldest = (date.fromisoformat(today) - timedelta(days=KEEP_DAYS)).isoformat()
             c.execute("DELETE FROM listings WHERE seen < ?", (oldest,))
+            year = (date.fromisoformat(today) - timedelta(days=365)).isoformat()
+            c.execute("DELETE FROM history WHERE last < ?", (year,))
         return new, known
+
+    def _more_text(self, c: sqlite3.Connection, listing_id: int, item: Listing) -> None:
+        """A listing seen again with more text than stored (a detail page read this time):
+        keep the fuller version, and what it says about the job."""
+        got = c.execute(
+            "SELECT length(description) FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if not got or len(item.description) <= (got[0] or 0):
+            return
+        c.execute(
+            "UPDATE listings SET description = ?, location = ?, job_type = ?, remote = ?, "
+            "contract = ?, us_ok = ?, workplace = ?, kinds = ?, level = ?, pay_value = ?, "
+            "agency = ?, match = ? WHERE id = ?",
+            (
+                item.description[:60_000], item.location, item.job_type,
+                None if item.remote is None else int(item.remote), int(item.contract),
+                int(item.us_ok), item.workplace, item.kinds, item.level, item.pay_value,
+                item.agency,
+                self.matcher.score(item.title, item.description) if self.matcher else None,
+                listing_id,
+            ),
+        )  # fmt: skip
 
     # --- search (Explore's page asks for 50 at a time) ----------------------------------
 
@@ -986,13 +1107,15 @@ class ListingStore:
                 "match": "match IS NULL, match DESC, age DESC, id DESC",
                 "pay": "pay_value IS NULL, pay_value DESC, age DESC, id DESC",
             }.get(f.sort, "age DESC, id DESC")
+            old = _old_since(today)
             rows = c.execute(
                 "SELECT id, url, source, title, company, location, remote, contract, us_ok, "
                 "software, excluded, workplace, kinds, level, match, job_type, salary, posted, "
-                "found, search, length(description) AS text_len, "
+                "found, search, length(description) AS text_len, agency, reposted, evergreen, "
+                "(COALESCE(NULLIF(posted, ''), found) < ? OR found < ?) AS old, "
                 f"COALESCE(NULLIF(posted, ''), found) AS age FROM listings WHERE {where} "
                 f"ORDER BY {order} LIMIT ? OFFSET ?",
-                [*args, max(1, min(limit, 200)), max(0, offset)],
+                [old, old, *args, max(1, min(limit, 200)), max(0, offset)],
             ).fetchall()
             facets = self._facets(f, parts, today)
         items = []
@@ -1001,6 +1124,15 @@ class ListingStore:
             item.pop("age")
             item["kinds"] = item["kinds"].split()
             item["job_id"] = on_board.get(item["url"])
+            item["ghost"] = [
+                name
+                for name, on in (
+                    ("Reposted", item.pop("reposted")),
+                    ("Old", item.pop("old")),
+                    ("Possibly evergreen", item.pop("evergreen")),
+                )
+                if on
+            ]
             items.append(item)
         if on_board:  # board urls may be stored un-normalized: match both ways
             norm = {normalize_url(u): i for u, i in on_board.items()}
@@ -1045,6 +1177,8 @@ class ListingStore:
             ("software", "software = 1"),
             ("hide_excluded", "excluded = ''"),
             ("hide_board", "url NOT IN (SELECT url FROM temp.board_urls)"),
+            ("hide_agency", "agency = ''"),
+            ("hide_ghost", _NOT_GHOST.replace("?", f"'{_old_since(today)}'")),
         ):
             where, args = without(name)
             out[name] = (
@@ -1300,6 +1434,15 @@ def _join(parts: Iterable[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
     return (" AND ".join(sql) or "1"), args
 
 
+_NOT_GHOST = (
+    "reposted = 0 AND evergreen = 0 AND COALESCE(NULLIF(posted, ''), found) >= ? AND found >= ?"
+)
+
+
+def _old_since(today: date) -> str:
+    return (today - timedelta(days=signals.OLD_DAYS)).isoformat()
+
+
 def _fts_query(text: str) -> str:
     """What you typed, as an FTS5 query: every word must appear (as a word start), so
     'pyth djan' finds Python Django. Quotes keep symbols like C# or .NET literal."""
@@ -1322,6 +1465,8 @@ class Filters:
     software: bool = False
     hide_excluded: bool = False
     hide_board: bool = False
+    hide_agency: bool = False  # staffing agencies' listings
+    hide_ghost: bool = False  # reposted, old (45+ days) or possibly evergreen
     source: list[str] = field(default_factory=list)  # empty: every source
     company: str = ""
     hide_companies: list[str] = field(default_factory=list)
@@ -1346,6 +1491,8 @@ class Filters:
             software=bool(raw.get("software")),
             hide_excluded=bool(raw.get("hide_excluded")),
             hide_board=bool(raw.get("hide_board")),
+            hide_agency=bool(raw.get("hide_agency")),
+            hide_ghost=bool(raw.get("hide_ghost")),
             source=words(raw.get("source")),
             company=str(raw.get("company") or "")[:100],
             hide_companies=words(raw.get("hide_companies")),
@@ -1386,6 +1533,10 @@ class Filters:
             out["hide_excluded"] = ("excluded = ''", [])
         if self.hide_board:
             out["hide_board"] = ("url NOT IN (SELECT url FROM temp.board_urls)", [])
+        if self.hide_agency:
+            out["hide_agency"] = ("agency = ''", [])
+        if self.hide_ghost:
+            out["hide_ghost"] = (_NOT_GHOST, [_old_since(today)] * 2)
         if self.source:
             out["source"] = (f"source IN ({','.join('?' * len(self.source))})", self.source)
         if self.company.strip():
@@ -1479,6 +1630,7 @@ def refresh(
     fetch = fetch or _fetch_big
     report = RefreshReport()
     store.use_resume(your_resume(cfg))  # new listings get a match score
+    store.use_agencies(signals.load_agencies(cfg.root))
     picked = [*(["indeed"] if indeed else []), *(["linkedin"] if linkedin else [])]
     wanted = list(sources) if sources is not None else [*FREE, *picked, "portals"]
     batches: list[tuple[str, list[Listing]]] = []

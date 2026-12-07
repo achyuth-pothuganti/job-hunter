@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from jobhunt import daily, explore, mail, resume, tracking
+from jobhunt import daily, explore, mail, resume, signals, tracking
 from jobhunt.app import App, ApplyBlocked
 from jobhunt.db import Job
 
@@ -30,7 +30,17 @@ def _posted_days(job: Job, today: date) -> int | None:
     return None
 
 
-def _item(job: Job, app: App, today: date) -> dict[str, Any]:
+def _flags(job: Job, listings: explore.ListingStore | None, today: date) -> list[str]:
+    """Reposted, Old, Possibly evergreen: shown on the job wherever Today lists it."""
+    reposted = bool(listings and job.company and listings.history_flag(job.company, job.title))
+    return signals.ghost_flags(
+        title=job.title, posted=job.date_posted, found=job.found, reposted=reposted, today=today
+    )
+
+
+def _item(
+    job: Job, app: App, today: date, listings: explore.ListingStore | None = None
+) -> dict[str, Any]:
     return {
         "id": job.id,
         "title": job.title,
@@ -41,6 +51,7 @@ def _item(job: Job, app: App, today: date) -> dict[str, Any]:
         "source": tracking.source_of(job),
         "posted_days": _posted_days(job, today),
         "url": job.apply_url,
+        "flags": _flags(job, listings, today),
     }
 
 
@@ -86,7 +97,7 @@ def build(
         if due is not None and due <= today:
             applied = date.fromisoformat(job.applied[:10]) if job.applied else today
             follow.append(
-                _item(job, app, today)
+                _item(job, app, today, listings)
                 | {
                     "applied": job.applied,
                     "days_waiting": (today - applied).days,
@@ -104,17 +115,17 @@ def build(
         if job.resume_path and score is not None:
             try:
                 app.check_can_apply(job)
-                ready.append(_item(job, app, today))
+                ready.append(_item(job, app, today, listings))
                 continue
             except ApplyBlocked:
                 pass
             if score >= need - ALMOST:
                 terms = job.keywords if cfg.apply_on == "required" else job.keywords + job.preferred
-                almost.append(_item(job, app, today) | _gaps(job, master_text, terms))
+                almost.append(_item(job, app, today, listings) | _gaps(job, master_text, terms))
                 continue
         good_fit = (job.fit or 0) >= cfg.min_fit_to_tailor
         if not job.resume_path and job.status == "scored" and good_fit:
-            tailor.append(_item(job, app, today))
+            tailor.append(_item(job, app, today, listings))
 
     def fresh_first(item: dict[str, Any]) -> tuple[int, int]:
         age = item["posted_days"]
