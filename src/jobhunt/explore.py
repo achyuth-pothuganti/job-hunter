@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from jobhunt import crawl, discover, ranking, search, signals
+from jobhunt import crawl, discover, ranking, search, signals, sitemaps
 from jobhunt import sources as sources_mod
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
@@ -405,21 +405,41 @@ def portal_listings(
         return f"workday:{slug.split('/')[0]}:{got.lower()}" if got else ""
 
     return [
-        Listing(
-            url=job.url,
-            source="portals",
-            title=job.title,
-            company=job.company or slug,
-            location=job.location or "",
-            remote=job.remote,
-            job_type=job.job_type or "",
-            salary=job.salary or "",
-            posted=job.date_posted or "",
-            description=job.description or "",
-            job_key=key(job.url),
-        )
+        _portal_listing(job, slug, key(job.url))
         for job in read_board(portal, slug, fetch, seen, wanted)
     ]
+
+
+def _portal_listing(job: Job, slug: str, job_key: str = "") -> Listing:
+    return Listing(
+        url=job.url,
+        source="portals",
+        title=job.title,
+        company=job.company or slug,
+        location=job.location or "",
+        remote=job.remote,
+        job_type=job.job_type or "",
+        salary=job.salary or "",
+        posted=job.date_posted or "",
+        description=job.description or "",
+        job_key=job_key,
+    )
+
+
+def sitemap_listings(
+    slug: str, fetch: Fetch, store: ListingStore, today: str | None = None
+) -> tuple[list[Listing], int] | None:
+    """A careers site read through its sitemap: at most once a day (None if it was read
+    today already). Its job pages already stored with their text aren't read again, only
+    marked as still listed. Returns (listings read now, job pages the site lists)."""
+    day = today or date.today().isoformat()
+    mark = f"sitemap_read:{slug}"
+    if store.get_meta(mark) == day:
+        return None
+    jobs, live = sitemaps.read_site(slug, fetch, store.has_text)
+    store.touch(live, day)
+    store.set_meta(mark, day)
+    return [_portal_listing(job, slug) for job in jobs], len(live)
 
 
 def watched_boards(cfg: Config, store: ListingStore) -> list[str]:
@@ -453,12 +473,15 @@ def read_portals(
     were left for next time)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    def one(entry: str) -> list[Listing] | Exception | _Skipped:
+    def one(entry: str) -> tuple[list[Listing], int] | Exception | _Skipped | None:
         if deadline is not None and time.monotonic() >= deadline:
             return _Skipped()
         portal, slug = entry.split(":", 1)
         try:
-            return portal_listings(portal, slug, fetch, store.has_text, wanted)
+            if portal == "sitemap":
+                return sitemap_listings(slug, fetch, store)  # None: read today already
+            got = portal_listings(portal, slug, fetch, store.has_text, wanted)
+            return got, len(got)
         except (PostingError, ValueError, KeyError, TypeError) as exc:
             return exc
 
@@ -471,13 +494,15 @@ def read_portals(
             if isinstance(got, _Skipped):
                 left += 1
                 continue
+            if got is None:  # a careers site already read today
+                continue
             if isinstance(got, Exception):
                 failed.append(f"{entry} ({got})")
                 soft = "HTTP 429" in str(got) or "couldn't reach" in str(got)
                 store.checked(portal, slug, None, soft=soft)
                 continue
-            store.checked(portal, slug, len(got))
-            out += got
+            store.checked(portal, slug, got[1])
+            out += got[0]
     if failed:
         more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
         errors.append(f"couldn't read {', '.join(failed[:3])}{more}")
@@ -1385,6 +1410,18 @@ class ListingStore:
     def count(self) -> int:
         with self._lock:
             return int(self._conn.execute("SELECT count(*) FROM listings").fetchone()[0])
+
+    def touch(self, urls: Iterable[str], today: str | None = None) -> None:
+        """These listings are still up (their site lists them): keep them another while."""
+        day = today or date.today().isoformat()
+        norm = [normalize_url(u) for u in urls]
+        with self._lock, self._conn as c:
+            for i in range(0, len(norm), 500):
+                part = norm[i : i + 500]
+                c.execute(
+                    f"UPDATE listings SET seen = ? WHERE url IN ({','.join('?' * len(part))})",
+                    [day, *part],
+                )
 
     def has_text(self, url: str) -> bool:
         """Stored with its text: its detail page needn't be read again."""

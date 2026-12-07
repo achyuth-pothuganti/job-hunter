@@ -48,6 +48,7 @@ PORTAL_NAMES = {
     "paylocity": "Paylocity",
     "cats": "CATS",
     "workday": "Workday",
+    "sitemap": "careers site",
 }
 
 # --- being polite to the hiring systems ----------------------------------------------
@@ -461,15 +462,23 @@ def find_from_text(text: str, fetch: Fetch) -> list[Found]:
         return [found] if found else []
     url = text if re.match(r"https?://", text, re.I) else f"https://{text}"
     pairs = links_in(url)
+    unread: PostingError | None = None
     if not pairs:  # the company's own careers page: look for its job board's links
         try:
             pairs = links_in(fetch(url))
         except PostingError as exc:
-            raise ValueError(f"Couldn't open that page ({exc}).") from exc
-    if not pairs:
+            unread = exc
+    if not pairs:  # any other careers site: its sitemap and JobPosting records
+        from jobhunt import sitemaps
+
+        site = sitemaps.find_site(url, fetch)
+        if site:
+            return [Found("sitemap", site[0], site[1], "you")]
+        if unread is not None:
+            raise ValueError(f"Couldn't open that page ({unread}).") from unread
         raise LookupError(
-            "That page doesn't link to a Greenhouse, Lever, Ashby, Workable or "
-            "SmartRecruiters job board. Try the company's name instead."
+            "That page doesn't link to a job board Job Hunter knows, and its site has no "
+            "sitemap of job pages with JobPosting records. Try the company's name instead."
         )
     out = []
     for portal, slug in pairs[:3]:

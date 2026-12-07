@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
+from jobhunt import sitemaps
 from jobhunt.config import Config
 from jobhunt.db import Job, normalize_url
 from jobhunt.posting import PostingError, fetch_html, from_jsonld, html_to_text
@@ -609,8 +610,10 @@ READERS: dict[str, Callable[..., list[Job]]] = {
     "paylocity": paylocity,
     "cats": cats,
     "workday": workday,
+    "sitemap": sitemaps.sitemap,
 }
-READS_DETAILS = {"cats", "workday"}  # readers that skip detail pages for jobs already seen
+# Readers that skip the pages of jobs already stored with their text.
+READS_DETAILS = {"cats", "workday", "sitemap"}
 
 
 def read_board(

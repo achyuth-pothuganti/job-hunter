@@ -60,12 +60,14 @@ class Config:
 
 PORTALS = (
     "greenhouse", "lever", "ashby", "workable", "smartrecruiters", "paylocity", "cats", "workday",
+    "sitemap",
 )  # fmt: skip
 # What the id after "portal:" looks like, for each hiring system.
 PORTAL_IDS = {
     "paylocity": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     "cats": r"[a-z0-9-]+/\d+",
     "workday": r"[a-z0-9_-]+/wd\d+/[a-z0-9_.-]+",
+    "sitemap": r"[a-z0-9-]+(\.[a-z0-9-]+)+(/[a-z0-9_.~-]+)*",  # a careers site: host[/path]
 }
 SLUG_ID = r"[a-z0-9_.-]+"
 RESUME_MODES = ("honest", "off")  # there is no other mode: tailoring never invents anything
@@ -121,8 +123,9 @@ def load(root: Path | None = None) -> Config:
             raise ConfigError(
                 f"companies: '{entry}' should look like greenhouse:gitlab, lever:name, "
                 "ashby:name, workable:name, smartrecruiters:name, paylocity:{guid}, "
-                "cats:{sub}/{portal id} or workday:{tenant}/wd5/{site} (taken from the "
-                "company's job-board link)"
+                "cats:{sub}/{portal id}, workday:{tenant}/wd5/{site} (taken from the "
+                "company's job-board link) or sitemap:careers.example.com (any careers site "
+                "whose job pages have JobPosting records)"
             )
     if not 1 <= int(cfg.resume_max_pages) <= 8:
         raise ConfigError("resume_max_pages must be between 1 and 8")

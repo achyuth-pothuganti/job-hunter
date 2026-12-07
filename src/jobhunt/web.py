@@ -722,8 +722,8 @@ class Board:
 
         def work(app: App, task: Task) -> dict[str, Any]:
             task.messages.append(
-                f"Looking for {text}'s job board on Greenhouse, Lever, Ashby, Workable and "
-                "SmartRecruiters..."
+                f"Looking for {text}'s job board (the hiring systems Job Hunter knows, then "
+                "the site's own sitemap)..."
             )
             try:
                 found = discover.find_from_text(text, fetch)
