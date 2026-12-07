@@ -50,6 +50,21 @@ as *Find jobs*), then shows a notification such as "3 ready to apply, 1 follow-u
 never applies to anything. If the Mac is asleep then, it runs when it wakes. Log:
 `~/JobHunt/daily.log`. Turn it off with `jobhunt schedule off`.
 
+Items under **Apply now** show the same warning flags as Explore (Reposted, Old, Possibly
+evergreen) when the job is also in Explore.
+
+**Alerts between runs**: set filters in Explore, click **Save search for alerts** and give
+it a name; then turn alerts on in Settings, Morning run (or `jobhunt alerts on`). Every 2
+hours on weekdays, 8am to 8pm by default (you pick the hours), your Mac does a light check:
+it reads only the company career pages you watch (no job boards, no looking for new
+companies, no AI) and runs each saved search over the listings that came in since its last
+check. New matches show a notification such as "3 new matches: Stripe, Notion...". With
+[terminal-notifier](https://github.com/julienXX/terminal-notifier) installed (`brew install
+terminal-notifier`) and the board running, clicking it opens Explore with that search;
+otherwise the notification gives the link. The check and the morning run share a lock, so
+a check that comes during the morning run skips its turn. Saved searches are kept in
+`~/JobHunt/alerts.json`; the log is `~/JobHunt/alerts.log`.
+
 ### My board
 
 Your jobs as cards in pipeline columns: **To review → Ready → Applied → Replied →
@@ -90,13 +105,28 @@ time, so it stays quick with tens of thousands of listings.
   workplace (remote, hybrid, on-site); job type (contract, full-time, C2C, W2,
   contract-to-hire); experience (junior, mid, senior, lead, from the title or "N+ years");
   posted within; pay listed; software roles; hide your excluded titles/companies; hide jobs
-  on your board; source; company (the busiest ones are one click away); companies to hide.
+  on your board; hide staffing agencies; hide likely ghost jobs; source; company (the busiest ones are one click away); companies to hide.
   **Filters** shows how many are on, **Clear all** turns them off, and your picks are
   remembered in this browser.
 - **Sort**: *Best match for you* (when you have a resume), *Newest* or *Pay*. The match %
   on each card is plain word matching, no AI: the share of your resume's skills the listing
   mentions and how many words of its title are in your own titles and skills. It is worked
   out when a listing is saved and again when your resume changes.
+
+- **Agency** marks a listing from a staffing agency or IT consulting firm: posted on CATS
+  (a system staffing agencies use), a company name that says staffing or consulting, text
+  such as "our client" or "on behalf of a client", recruiter text (several of C2C/W2, visa
+  status and an hourly rate), or a company on your known-agencies list. Hover the badge to
+  see which. The list is `~/JobHunt/agencies.txt`, made the first time from about 100
+  well-known US IT staffing firms; add or remove names freely (one per line) and the next
+  refresh uses it. Contract seekers often want agency jobs, so **Hide staffing agencies**
+  is off until you turn it on.
+- **Likely ghost job** flags, plain rules and no AI: **Reposted** (the same company and
+  title came back after being gone at least 7 days with a new link or date, or it is on
+  more than one of the company's own boards), **Old** (posted, or open in Explore, more
+  than 45 days) and **Possibly evergreen** (titles like "Talent Pool" or "General
+  Application"). **Hide likely ghost jobs** hides all three. A flag is a hint, not proof:
+  some real jobs are reposted.
 
 Tick jobs and **Add selected** (or **Add** on one): only then is each job read in full and
 scored by Claude, and it appears on your board.
@@ -143,6 +173,17 @@ found), and a 429 never counts as "not found".
   employer registry of [career-ops](https://github.com/career-ops-hq/career-ops) (its
   `employers/boards` folder; "Employer registry by the career-ops contributors, CC BY 4.0").
   Rows it marks retired are skipped. Only the company ids are kept, in `explore.db`.
+
+**Any other careers site** (`jobhunt companies add https://careers.acme.com`, or **Add
+career page link**): if the page has no link to one of the eight systems, Job Hunter reads
+the site the way search engines' job listings do. It reads robots.txt first and follows
+its Disallow rules (the rules for `jobhunter`, else for `*`), then the sitemaps it names
+(or `/sitemap.xml`), and keeps the addresses that look like job pages (`/jobs/...`,
+`/careers/...`, `/positions/...`). A page counts only if it has a schema.org `JobPosting`
+record. The site is added only if a few of its newest job pages have one. It is then read
+once a day, with every refresh and morning run: at most 200 new job pages a site a day, two
+requests at a time. Pages already read aren't read again, and a 403 or "too many requests"
+stops that site until the next day. These show up as "careers site" (`sitemap:careers.acme.com`).
 
 A lookup that finds nothing is remembered for 30 days.
 
@@ -202,7 +243,7 @@ Board → **Settings** changes `~/JobHunt/config.yaml` for you, so you don't hav
 | --- | --- |
 | Search | Search terms, remote only, contract only, titles and companies to skip, how recent (`hours_old`), job sites (Indeed, LinkedIn, Dice, Glassdoor) |
 | Apply rules | Minimum ATS match to apply, required keywords only, minimum fit to tailor, longest resume, and resume tailoring: **Honest** (tailors the best fits by itself) or **Off** (only the jobs you pick). There is no other mode and nothing is approved or sent for you |
-| Morning run | The weekday schedule |
+| Morning run | The weekday schedule, and alerts between runs (on/off, hours, saved searches) |
 | Connections | Claude, Gmail, Adzuna (below) |
 | Answers | The Apply helper's saved answers |
 
@@ -289,6 +330,7 @@ site passwords or cookies and never signs in for you.
 | `jobhunt mark 12 interviewing --note "Call Tue 3pm"` | Statuses: applied, replied, interviewing, offer, rejected, not_interested, closed |
 | `jobhunt daily` | The morning run once (`--explore-only` skips the searches and uses no AI) |
 | `jobhunt schedule on --at 07:30` | Run it every weekday by itself (`off`, or no word for its status) |
+| `jobhunt alerts` | The light check once (`--notify` shows notifications); `alerts on --start 8 --end 20`, `off`, `status` |
 | `jobhunt note 12 "Referred by Priya"` | Add a note |
 | `jobhunt tailor 12` | Tailor for one specific job (even a low-scoring one) |
 | `jobhunt sheet` | Open the spreadsheet |
@@ -318,6 +360,9 @@ site passwords or cookies and never signs in for you.
 | `jobs.db` | The data behind the spreadsheet |
 | `mail.json` | Your Gmail address and app password (only if you connect Gmail) |
 | `mail.db` | Job emails seen: id, date, sender, subject and the suggestion. No email text |
+| `explore.db` | Explore's listings, watched companies and the history behind the Reposted flag |
+| `agencies.txt` | Your known staffing agencies (edit freely) |
+| `alerts.json` | Your saved searches for alerts and the alerts schedule |
 
 ## How it stays honest
 
