@@ -1447,10 +1447,13 @@ class RefreshReport:
         return "; ".join(parts) + "."
 
 
+BIG_LIST = 120_000_000  # bytes: a big company's whole job list with texts (Anduril: 30+ MB)
+
+
 def _fetch_big(url: str, data: dict[str, Any] | None = None) -> str:
     if data is not None:  # Workday's job list is a POST
-        return fetch_api(url, data)
-    return fetch_html(url, limit=30_000_000)
+        return fetch_api(url, data, limit=BIG_LIST)
+    return fetch_html(url, limit=BIG_LIST)
 
 
 def refresh(
