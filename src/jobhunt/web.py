@@ -24,9 +24,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from jobhunt import (
+    alerts,
     claude_mcp,
     config,
     crawl,
@@ -305,6 +306,17 @@ class Board:
                     return self.daily_run()
                 case "POST", ["daily", "schedule"]:
                     return self.daily_schedule(body)
+                case "GET", ["alerts"]:
+                    return alerts.status(self.cfg.root, self.launch_agents)
+                case "POST", ["alerts"]:
+                    return self.alerts_schedule(body)
+                case "POST", ["alerts", "searches"]:
+                    return self.alerts_save(body)
+                case "POST", ["alerts", "searches", "remove"]:
+                    alerts.remove_search(self.cfg.root, str(body.get("name") or ""))
+                    return alerts.status(self.cfg.root, self.launch_agents)
+                case "GET", ["alerts", "searches", name]:
+                    return self.alerts_page(name)
                 case "POST", ["jobs", job_id, "note"]:
                     return self.add_note(self._job(job_id), body)
                 case "POST", ["jobs", job_id, "apply"]:
@@ -465,6 +477,35 @@ class Board:
             return daily.schedule_off(agents=self.launch_agents, run=self.launchctl)
         except (ValueError, RuntimeError) as exc:
             raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+
+    def alerts_schedule(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return alerts.schedule(
+                self.cfg, bool(body.get("on")),
+                int(body.get("from", alerts.FROM_HOUR)), int(body.get("to", alerts.TO_HOUR)),
+                agents=self.launch_agents, run=self.launchctl,
+            )  # fmt: skip
+        except (TypeError, ValueError, RuntimeError) as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+
+    def alerts_save(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Save the Explore search on screen; only listings after now count as new."""
+        try:
+            alerts.add_search(
+                self.cfg.root, str(body.get("name") or ""), body.get("filters"),
+                body.get("page"), self.listings.max_id(),
+            )  # fmt: skip
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        return alerts.status(self.cfg.root, self.launch_agents)
+
+    def alerts_page(self, name: str) -> dict[str, Any]:
+        """The page state of a saved search (the notification's link opens it)."""
+        wanted = unquote(name)
+        for s in alerts.load(self.cfg.root)["searches"]:
+            if s.get("name") == wanted:
+                return {"name": wanted, "page": s.get("page") or {}, "filters": s["filters"]}
+        raise HttpError(HTTPStatus.NOT_FOUND, "No saved search by that name.")
 
     def apply(self, job: Job) -> dict[str, Any]:
         """Check your rule, show the resume in Finder; the page opens the posting itself."""

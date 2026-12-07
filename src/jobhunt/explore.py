@@ -1411,6 +1411,11 @@ class ListingStore:
         with self._lock:
             return int(self._conn.execute("SELECT count(*) FROM listings").fetchone()[0])
 
+    def max_id(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(max(id), 0) FROM listings").fetchone()
+            return int(row[0])
+
     def touch(self, urls: Iterable[str], today: str | None = None) -> None:
         """These listings are still up (their site lists them): keep them another while."""
         day = today or date.today().isoformat()
@@ -1508,6 +1513,7 @@ class Filters:
     company: str = ""
     hide_companies: list[str] = field(default_factory=list)
     sort: str = "newest"  # match, newest or pay
+    since_id: int = 0  # only listings stored after this one (alerts; not from the page)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Filters:
@@ -1570,6 +1576,8 @@ class Filters:
             out["hide_excluded"] = ("excluded = ''", [])
         if self.hide_board:
             out["hide_board"] = ("url NOT IN (SELECT url FROM temp.board_urls)", [])
+        if self.since_id:
+            out["since_id"] = ("id > ?", [self.since_id])
         if self.hide_agency:
             out["hide_agency"] = ("agency = ''", [])
         if self.hide_ghost:
@@ -1644,6 +1652,58 @@ def _fetch_big(url: str, data: dict[str, Any] | None = None) -> str:
     return fetch_html(url, limit=BIG_LIST)
 
 
+def _find_more(
+    cfg: Config,
+    store: ListingStore,
+    fetch: Fetch,
+    board: list[Job],
+    batches: list[tuple[str, list[Listing]]],
+    report: RefreshReport,
+    portal_items: list[Listing],
+    errors: list[str],
+    deadline: float,
+    wanted_now: sources_mod.Wanted,
+    say: Say,
+) -> bool:
+    """Look for more company career pages (links in listings, names you've seen, Common
+    Crawl's queue) and read the new ones. Returns whether any were found."""
+    say("Looking for more company career pages...")
+    found = discover.discover(
+        store,
+        names=[
+            *(j.company or "" for j in board),
+            *(i.company for _, items in batches for i in items),
+            *store.company_names(),
+        ],
+        texts=[
+            *((j.company or "", f"{j.url}\n{j.description or ''}") for j in board),
+            *(
+                (i.company, f"{i.url}\n{i.apply_url}\n{i.description}")
+                for _, items in batches
+                for i in items
+            ),
+            *store.ats_texts(),
+        ],
+        fetch=discover.polite(fetch),
+        skip_companies=cfg.exclude_companies,
+        known_entries=cfg.companies,
+    )
+    report.discovered = [f.label() for f in found.found]
+    if found.found:
+        say(f"Reading the {len(found.found)} new career page(s)...")
+        new = [f.entry for f in found.found]
+        got, left = read_portals(
+            new, store, discover.polite(fetch), errors, deadline=deadline, wanted=wanted_now
+        )
+        portal_items += got
+        report.portals_left += left
+    if store.pending_seeds_count() and time.monotonic() < deadline:
+        seeds = crawl.SeedReport()
+        crawl.verify(store, discover.polite(fetch), seeds, limit=SEEDS_PER_REFRESH, say=say)
+        report.discovered += [f"{n} from Common Crawl ({p})" for p, n in seeds.found.items()]
+    return bool(found.found)
+
+
 def refresh(
     cfg: Config,
     store: ListingStore,
@@ -1658,6 +1718,7 @@ def refresh(
     scrape: search.Scraper | None = None,
     indeed: bool = True,
     linkedin: bool = False,
+    find_more: bool = True,
 ) -> RefreshReport:
     """Read the sources, look for new company career pages (from links in listings and the
     names of companies you've seen), read every watched career page, and store it all.
@@ -1705,42 +1766,14 @@ def refresh(
                 before, store, discover.polite(fetch), errors, deadline=deadline, wanted=wanted_now
             )
             portal_items += got
-        say("Looking for more company career pages...")
         board = list(board_jobs)
-        found = discover.discover(
-            store,
-            names=[
-                *(j.company or "" for j in board),
-                *(i.company for _, items in batches for i in items),
-                *store.company_names(),
-            ],
-            texts=[
-                *((j.company or "", f"{j.url}\n{j.description or ''}") for j in board),
-                *(
-                    (i.company, f"{i.url}\n{i.apply_url}\n{i.description}")
-                    for _, items in batches
-                    for i in items
-                ),
-                *store.ats_texts(),
-            ],
-            fetch=discover.polite(fetch),
-            skip_companies=cfg.exclude_companies,
-            known_entries=cfg.companies,
-        )
-        report.discovered = [f.label() for f in found.found]
-        if found.found:
-            say(f"Reading the {len(found.found)} new career page(s)...")
-            new = [f.entry for f in found.found]
-            got, left = read_portals(
-                new, store, discover.polite(fetch), errors, deadline=deadline, wanted=wanted_now
-            )
-            portal_items += got
-            report.portals_left += left
-        if store.pending_seeds_count() and time.monotonic() < deadline:
-            seeds = crawl.SeedReport()
-            crawl.verify(store, discover.polite(fetch), seeds, limit=SEEDS_PER_REFRESH, say=say)
-            report.discovered += [f"{n} from Common Crawl ({p})" for p, n in seeds.found.items()]
-        if before or found.found:
+        found_any = False
+        if find_more:  # the light alerts check reads only what you already watch
+            found_any = _find_more(
+                cfg, store, fetch, board, batches, report, portal_items, errors, deadline,
+                wanted_now, say,
+            )  # fmt: skip
+        if before or found_any:
             batches.append(("portals", portal_items))
         report.errors += [f"{SOURCES['portals']}: {e}" for e in errors]
     # Nothing is dropped here: every listing is stored with flags (software role? would your

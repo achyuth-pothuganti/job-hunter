@@ -284,6 +284,47 @@ def cmd_daily(args: argparse.Namespace) -> None:
         daily.notify(report.headline())
 
 
+def cmd_alerts(args: argparse.Namespace) -> None:
+    """The light check: watched career pages, then new matches for your saved searches."""
+    from jobhunt import alerts, explore
+    from jobhunt.db import JobStore
+
+    cfg = config.load()
+    if args.action in ("on", "off"):
+        st = alerts.schedule(cfg, args.action == "on", args.start, args.end)
+    elif args.action == "status":
+        st = alerts.status(cfg.root)
+    else:
+        st = None
+    if st is not None:
+        if st["on"]:
+            print(
+                f"Alerts: on, Mon\u2013Fri every {st['every']} hours "
+                f"from {st['from']}:00 to {st['to']}:00 (log: ~/JobHunt/alerts.log)"
+            )
+        else:
+            print("Alerts: off")
+        for s in st["searches"]:
+            print(f"  {s['name']} (last check: {s.get('last_check') or 'not yet'})")
+        return
+    jobs = JobStore(cfg.db_path)
+    on_board = {j.url: j.id for j in jobs.list() if j.id is not None}
+    jobs.close()
+    listings = explore.ListingStore(explore.store_path(cfg))
+    print(f"Alerts check {datetime.now():%Y-%m-%d %H:%M}")
+    try:
+        report = alerts.check(
+            cfg, listings, notify=alerts.notify_mac if args.notify else None,
+            on_board=on_board, say=print,
+        )  # fmt: skip
+    finally:
+        listings.close()
+    if report.read:
+        print(report.read)
+    for line in report.lines:
+        print(line)
+
+
 def cmd_companies(args: argparse.Namespace) -> None:
     """Company career pages Explore reads: list, add, remove, seed, check, import."""
     from jobhunt import crawl, discover, explore
@@ -455,6 +496,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--explore-only", action="store_true", help="skip the searches (no AI)")
     s.add_argument("--notify", action="store_true", help="show a macOS notification when done")
     s.set_defaults(fn=cmd_daily)
+    s = sub.add_parser(
+        "alerts", help="the light check for new matches of your saved searches (no AI)"
+    )
+    s.add_argument("action", choices=("check", "on", "off", "status"), nargs="?", default="check")
+    s.add_argument("--notify", action="store_true", help="show a macOS notification per search")
+    s.add_argument("--start", type=int, default=8, help="first hour for 'on' (default 8)")
+    s.add_argument("--end", type=int, default=20, help="last hour for 'on' (default 20)")
+    s.set_defaults(fn=cmd_alerts)
     s = sub.add_parser("schedule", help="run the morning run by itself every weekday (macOS)")
     s.add_argument("action", choices=("on", "off", "status"), nargs="?", default="status")
     s.add_argument("--at", default="07:30", help="time of day, HH:MM (default 07:30)")

@@ -659,8 +659,44 @@ SETTINGS_RENDER.morning = async () => {
     h("div", { class: "dlg-actions" },
       sch.on && h("button", { class: "ghost", onclick: () => set(false), text: "Turn off" }),
       h("button", { class: "primary", onclick: () => set(true), text: sch.on ? "Save" : "Turn on" })),
+    ...(await alertsSection()),
   ];
 };
+
+async function alertsSection() {
+  const a = await attempt(() => api("alerts"));
+  if (!a) return [];
+  const hourBox = (v) => numberBox(v, 0, 23);
+  const from = hourBox(a.from), to = hourBox(a.to);
+  const set = async (on) => {
+    const s = await attempt(() => api("alerts", { on, from: Number(from.value), to: Number(to.value) }));
+    if (!s) return;
+    toast(s.on ? `Alerts on: weekdays every ${s.every} hours, ${s.from}:00 to ${s.to}:00` : "Alerts off");
+    showSettings("morning");
+  };
+  const remove = async (name) => {
+    if (await attempt(() => api("alerts/searches/remove", { name }))) showSettings("morning");
+  };
+  const when = (t) => (t ? t.replace("T", " ").slice(0, 16) : "not yet");
+  return [
+    h("h3", { text: "Alerts between runs" }),
+    h("div", { class: "conn-row" },
+      statusDot(a.on, `On: Mon\u2013Fri every ${a.every} hours, ${a.from}:00 to ${a.to}:00`, "Off"),
+      a.last_check && h("span", { class: "muted", text: `Last check ${when(a.last_check)}` })),
+    h("p", { class: "muted", text: "A light check: it reads only the company career pages you watch (no job boards, no AI), then shows a notification when new jobs match a saved search (\u201c3 new matches: Stripe, Notion...\u201d). It skips a turn while the morning run is going. Clicking the notification opens Explore with that search if terminal-notifier is installed (brew install terminal-notifier) and the board is running; otherwise the notification says where to look." }),
+    h("div", { class: "form-grid" }, field("From hour", from), field("To hour", to)),
+    h("h4", { text: "Saved searches" }),
+    a.searches.length
+      ? h("ul", { class: "alert-list" }, a.searches.map((s) => h("li", {},
+        h("b", { text: s.name }), " ",
+        h("span", { class: "muted", text: `last check ${when(s.last_check)}${s.last_check ? `, ${s.last_new || 0} new` : ""}` }), " ",
+        h("button", { class: "ghost small", onclick: () => remove(s.name), text: "Remove" }))))
+      : h("p", { class: "muted", text: "None yet: set filters in Explore, then click Save search for alerts." }),
+    h("div", { class: "dlg-actions" },
+      a.on && h("button", { class: "ghost", onclick: () => set(false), text: "Turn off alerts" }),
+      h("button", { class: "primary", onclick: () => set(true), text: a.on ? "Save hours" : "Turn on alerts" })),
+  ];
+}
 
 SETTINGS_RENDER.answers = async () => {
   const r = await attempt(() => api("answers"));
@@ -1215,17 +1251,22 @@ function savedFilters() {
   try { return JSON.parse(localStorage.getItem(FILTER_KEY) || "{}"); } catch { return {}; }
 }
 
-function saveFilters() {
-  localStorage.setItem(FILTER_KEY, JSON.stringify({
+function pageState() {
+  return {
     boxes: Object.fromEntries(FILTER_BOXES.map((id) => [id, $(id).checked])),
     texts: Object.fromEntries(FILTER_TEXTS.map((id) => [id, $(id).value])),
     sel: Object.fromEntries(Object.entries(ex.sel).map(([k, v]) => [k, [...v]])),
     days: ex.days, company: ex.company, sort: $("ex-sort").value, side: !$("ex-side").hidden,
-  }));
+  };
 }
 
-function restoreFilters() {
-  const f = savedFilters();
+function saveFilters() {
+  localStorage.setItem(FILTER_KEY, JSON.stringify(pageState()));
+}
+
+function restoreFilters(state) {
+  const f = state || savedFilters();
+  for (const set of Object.values(ex.sel)) set.clear();
   for (const id of FILTER_BOXES) $(id).checked = Boolean((f.boxes || {})[id]);
   for (const id of FILTER_TEXTS) $(id).value = (f.texts || {})[id] || "";
   for (const [k, set] of Object.entries(ex.sel)) for (const v of (f.sel || {})[k] || []) set.add(v);
@@ -1397,8 +1438,34 @@ $("ex-list").addEventListener("scroll", () => { // near the bottom: the next 50
   if (l.scrollTop + l.clientHeight > l.scrollHeight - 400) searchExplore(false);
 });
 $("ex-clear").addEventListener("click", clearFilters);
+
+// Alerts: save what's on screen; a notification's link (#alert=<name>) opens it again.
+async function saveAlertSearch() {
+  const name = window.prompt("Name this search (a notification tells you about new matches for it):", $("ex-q").value.trim() || "My search");
+  if (!name || !name.trim()) return;
+  const r = await attempt(() => api("alerts/searches", { name: name.trim(), filters: filterBody(), page: pageState() }));
+  if (!r) return;
+  toast(r.on ? `Saved "${name.trim()}": new matches will show up as notifications` : `Saved "${name.trim()}". Turn alerts on in Settings, Morning run`);
+}
+$("ex-alert").addEventListener("click", saveAlertSearch);
+
+async function takeAlertLink() {
+  if (!location.hash.startsWith("#alert=")) return;
+  let name = "";
+  try { name = decodeURIComponent(location.hash.slice(7)); } catch { name = ""; }
+  history.replaceState(null, "", location.pathname);
+  if (!name) return;
+  const r = await attempt(() => api(`alerts/searches/${encodeURIComponent(name)}`));
+  if (!r) return;
+  restoreFilters(r.page);
+  saveFilters();
+  toast(`Explore: ${r.name}`);
+  if ($("explore").hidden) showView("explore"); else searchExplore(true);
+}
+window.addEventListener("hashchange", takeAlertLink);
 $("ex-filters").addEventListener("click", () => { $("ex-side").hidden = !$("ex-side").hidden; saveFilters(); renderExplore(); });
 restoreFilters();
+takeAlertLink();
 
 refresh();
 showView(sessionStorage.getItem("jobhunt-view") || "today");
