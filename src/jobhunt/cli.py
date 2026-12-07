@@ -284,6 +284,64 @@ def cmd_daily(args: argparse.Namespace) -> None:
         daily.notify(report.headline())
 
 
+def cmd_companies(args: argparse.Namespace) -> None:
+    """Company career pages Explore reads: list, add, remove, seed, check."""
+    from jobhunt import crawl, discover, explore
+
+    cfg = config.load()
+    store = explore.ListingStore(explore.store_path(cfg))
+    try:
+        if args.action == "list":
+            rows = store.companies(inactive=True)
+            in_config = set(cfg.companies)
+            for entry in cfg.companies:
+                print(f"{entry:<50} (config.yaml)")
+            for r in rows:
+                entry = f"{r['portal']}:{r['slug']}"
+                if entry in in_config:
+                    continue
+                jobs = "-" if r["jobs"] is None else r["jobs"]
+                state = "" if r["status"] == "active" else f"  [{r['status']}]"
+                print(
+                    f"{entry[:50]:<50} {r['name'][:30]:<30} {r['via']:<5} "
+                    f"checked {(r['checked'] or 'never')[:10]:<10} jobs {jobs}{state}"
+                )
+            active = sum(1 for r in rows if r["status"] == "active")
+            print(f"{active} active, {len(rows) - active} inactive; {len(cfg.companies)} in config")
+        elif args.action == "add":
+            if not args.target:
+                raise ValueError("Give a career page link or a company name.")
+            found = discover.find_from_text(" ".join(args.target), explore._fetch_big)
+            if not found:
+                raise ValueError("No job board found there. Try a link to one of its job posts.")
+            for f in found:
+                added = store.watch(f.portal, f.slug, f.name, "you")
+                print(("Added " if added else "Already watching ") + f"{f.label()} ({f.entry})")
+        elif args.action == "remove":
+            target = " ".join(args.target or [])
+            parsed = discover.parse_ats_url(target)
+            portal, _, slug = (":".join(parsed) if parsed else target).partition(":")
+            if not store.ignore(portal, slug):
+                raise ValueError(f"Not a watched company: {target} (see: jobhunt companies list)")
+            print(f"Removed {portal}:{slug}; it won't be added back by itself.")
+        elif args.action == "seed":
+            report = crawl.seed(
+                store, crawls=args.crawls, pages=args.pages, check=args.check, say=print
+            )
+            print(report.text())
+            for e in report.errors[:5]:
+                print(f"Note: {e}")
+        elif args.action == "check":
+            report = explore.refresh(
+                cfg, store, sources=["portals"], budget=args.minutes * 60, say=print
+            )
+            print(report.text())
+            for e in report.errors[:5]:
+                print(f"Note: {e}")
+    finally:
+        store.close()
+
+
 def cmd_schedule(args: argparse.Namespace) -> None:
     from jobhunt import daily
 
@@ -399,6 +457,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="add it to Claude Desktop and show the Claude Code command",
     )
     s.set_defaults(fn=cmd_mcp)
+    s = sub.add_parser(
+        "companies",
+        help="company career pages Explore reads: list, add <link>, remove, seed, check",
+    )
+    s.add_argument("action", choices=["list", "add", "remove", "seed", "check"])
+    s.add_argument("target", nargs="*", help="add: a career page link or name; remove: link or id")
+    s.add_argument("--crawls", type=int, default=2, help="seed: newest Common Crawl crawls")
+    s.add_argument("--pages", type=int, default=2, help="seed: index pages per job site")
+    s.add_argument("--check", type=int, default=200, help="seed: new companies to check")
+    s.add_argument("--minutes", type=float, default=10, help="check: time budget")
+    s.set_defaults(fn=cmd_companies)
     s = sub.add_parser("sheet", help="rebuild and open the spreadsheet")
     s.add_argument("--no-open", action="store_true")
     s.set_defaults(fn=cmd_sheet)

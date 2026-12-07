@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from jobhunt import discover
+from jobhunt import crawl, discover
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
 from jobhunt.posting import PostingError, fetch_api, fetch_html, html_to_text
@@ -388,20 +388,38 @@ def portal_listings(
 
 
 def watched_boards(cfg: Config, store: ListingStore) -> list[str]:
-    """portal:slug for the companies in config.yaml and the ones you watch in Explore."""
+    """portal:slug for the companies in config.yaml, then the active ones in Explore's list,
+    the ones not checked for longest first."""
     out = dict.fromkeys(cfg.companies)
-    for r in store.companies():
+    for r in store.companies(oldest_first=True):
         out.setdefault(f"{r['portal']}:{r['slug']}", None)
     return list(out)
 
 
+SEEDS_PER_REFRESH = 50  # Common Crawl ids checked on each refresh, while any are queued
+BUDGET_SECONDS = 600  # reading career pages stops starting new ones after this long
+
+
+class _Skipped:
+    """Not read: the time budget ran out first (read first on the next run)."""
+
+
 def read_portals(
-    entries: list[str], store: ListingStore, fetch: Fetch, errors: list[str], workers: int = 8
-) -> list[Listing]:
-    """These career pages (portal:slug), a few at a time. One failing doesn't stop the rest."""
+    entries: list[str],
+    store: ListingStore,
+    fetch: Fetch,
+    errors: list[str],
+    workers: int = 8,
+    deadline: float | None = None,
+) -> tuple[list[Listing], int]:
+    """These career pages (portal:slug), a few at a time. One failing doesn't stop the rest.
+    Past the deadline (time.monotonic()) no new page is started. Returns (listings, how many
+    were left for next time)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    def one(entry: str) -> list[Listing] | Exception:
+    def one(entry: str) -> list[Listing] | Exception | _Skipped:
+        if deadline is not None and time.monotonic() >= deadline:
+            return _Skipped()
         portal, slug = entry.split(":", 1)
         try:
             return portal_listings(portal, slug, fetch, store.has_url)
@@ -410,9 +428,13 @@ def read_portals(
 
     out: list[Listing] = []
     failed: list[str] = []
+    left = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for entry, got in zip(entries, pool.map(one, entries), strict=True):
             portal, slug = entry.split(":", 1)
+            if isinstance(got, _Skipped):
+                left += 1
+                continue
             if isinstance(got, Exception):
                 failed.append(f"{entry} ({got})")
                 soft = "HTTP 429" in str(got) or "couldn't reach" in str(got)
@@ -423,7 +445,7 @@ def read_portals(
     if failed:
         more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
         errors.append(f"couldn't read {', '.join(failed[:3])}{more}")
-    return out
+    return out, left
 
 
 FREE: dict[str, Callable[[Config, Fetch], list[Listing]]] = {
@@ -648,6 +670,17 @@ CREATE TABLE IF NOT EXISTS companies (
     status  TEXT NOT NULL DEFAULT 'active',
     misses  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (portal, slug)
+);
+CREATE TABLE IF NOT EXISTS seeds (
+    portal  TEXT NOT NULL,
+    slug    TEXT NOT NULL,
+    added   TEXT NOT NULL,
+    checked TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (portal, slug)
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS probes (
     name    TEXT PRIMARY KEY,
@@ -888,6 +921,61 @@ class ListingStore:
                 (name, today or date.today().isoformat(), result),
             )
 
+    # --- company ids from Common Crawl, waiting to be checked (see crawl.py) ------------
+
+    def queue_seeds(self, ids: Iterable[tuple[str, str]], today: str | None = None) -> int:
+        """Queue company ids not seen before. Returns how many were new."""
+        today = today or date.today().isoformat()
+        new = 0
+        with self._lock, self._conn as c:
+            for portal, slug in ids:
+                known = c.execute(
+                    "SELECT 1 FROM companies WHERE portal = ? AND slug = ?", (portal, slug)
+                ).fetchone()
+                if known:
+                    continue
+                new += c.execute(
+                    "INSERT OR IGNORE INTO seeds (portal, slug, added) VALUES (?, ?, ?)",
+                    (portal, slug, today),
+                ).rowcount
+        return new
+
+    def _pending_sql(self) -> str:
+        return (
+            "FROM seeds s WHERE s.checked = '' AND NOT EXISTS (SELECT 1 FROM companies c "
+            "WHERE c.portal = s.portal AND c.slug = s.slug)"
+        )
+
+    def pending_seeds(self, limit: int) -> list[tuple[str, str]]:
+        """Queued ids to check, a mix of every system (oldest first within each)."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT portal, slug, ROW_NUMBER() OVER (PARTITION BY portal ORDER BY added, "
+                f"rowid) AS n {self._pending_sql()} ORDER BY n, portal LIMIT ?",
+                (max(0, limit),),
+            ).fetchall()
+        return [(r["portal"], r["slug"]) for r in rows]
+
+    def pending_seeds_count(self) -> int:
+        with self._lock:
+            return int(self._conn.execute(f"SELECT count(*) {self._pending_sql()}").fetchone()[0])
+
+    def seed_checked(self, portal: str, slug: str, today: str | None = None) -> None:
+        with self._lock, self._conn as c:
+            c.execute(
+                "UPDATE seeds SET checked = ? WHERE portal = ? AND slug = ?",
+                (today or date.today().isoformat(), portal, slug),
+            )
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._conn as c:
+            c.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
+
     def has_url(self, url: str) -> bool:
         with self._lock:
             row = self._conn.execute(
@@ -931,6 +1019,7 @@ class RefreshReport:
     hidden: int = 0
     adzuna_calls: int = 0
     discovered: list[str] = field(default_factory=list)
+    portals_left: int = 0  # career pages not read this time (time budget): read first next time
     errors: list[str] = field(default_factory=list)
 
     def text(self) -> str:
@@ -949,6 +1038,8 @@ class RefreshReport:
             names = ", ".join(self.discovered[:8])
             more = f" and {len(self.discovered) - 8} more" if len(self.discovered) > 8 else ""
             parts.append(f"found {len(self.discovered)} new company career page(s): {names}{more}")
+        if self.portals_left:
+            parts.append(f"{self.portals_left} career page(s) left for the next refresh")
         return "; ".join(parts) + "."
 
 
@@ -967,6 +1058,7 @@ def refresh(
     adzuna_calls: int = 0,
     sources: Iterable[str] | None = None,
     board_jobs: Iterable[Job] = (),
+    budget: float = BUDGET_SECONDS,
     say: Say = lambda _m: None,
 ) -> RefreshReport:
     """Read the sources, look for new company career pages (from links in listings and the
@@ -995,11 +1087,15 @@ def refresh(
         # The pages you already watch come first, so looking for new ones can't use up
         # what a site allows before they are read.
         errors: list[str] = []
+        deadline = time.monotonic() + budget
         before = watched_boards(cfg, store)
         portal_items: list[Listing] = []
         if before:
             say(f"Reading {SOURCES['portals']} ({len(before)})...")
-            portal_items += read_portals(before, store, discover.polite(fetch), errors)
+            got, report.portals_left = read_portals(
+                before, store, discover.polite(fetch), errors, deadline=deadline
+            )
+            portal_items += got
         say("Looking for more company career pages...")
         board = list(board_jobs)
         found = discover.discover(
@@ -1022,7 +1118,13 @@ def refresh(
         if found.found:
             say(f"Reading the {len(found.found)} new career page(s)...")
             new = [f.entry for f in found.found]
-            portal_items += read_portals(new, store, discover.polite(fetch), errors)
+            got, left = read_portals(new, store, discover.polite(fetch), errors, deadline=deadline)
+            portal_items += got
+            report.portals_left += left
+        if store.pending_seeds_count() and time.monotonic() < deadline:
+            seeds = crawl.SeedReport()
+            crawl.verify(store, discover.polite(fetch), seeds, limit=SEEDS_PER_REFRESH, say=say)
+            report.discovered += [f"{n} from Common Crawl ({p})" for p, n in seeds.found.items()]
         if before or found.found:
             batches.append(("portals", portal_items))
         report.errors += [f"{SOURCES['portals']}: {e}" for e in errors]

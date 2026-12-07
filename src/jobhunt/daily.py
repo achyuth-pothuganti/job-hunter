@@ -23,7 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from jobhunt import explore, mail, tracking
+from jobhunt import crawl, explore, mail, tracking
 from jobhunt.app import App, RunSummary
 from jobhunt.config import Config
 
@@ -111,6 +111,13 @@ def run(
             return out
         on_board = {j.url for j in app.store.list()}
         before = {r["id"] for r in listings.rows()}
+        if crawl.seed_due(listings, today):
+            say("Weekly: looking for more company career pages in Common Crawl...")
+            try:
+                seeded = crawl.seed(listings, fetch=fetch, crawls=1, pages=1, check=100, say=say)
+                out.lines.append(f"Career pages: {seeded.text()}")
+            except Exception as exc:  # never stops the rest of the run
+                out.lines.append(f"Common Crawl look-up failed: {exc}")
         say("Refreshing Explore (free job sites, no AI)...")
         try:
             rep = explore.refresh(

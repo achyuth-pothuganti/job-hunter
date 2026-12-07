@@ -65,17 +65,19 @@ def fetch_html(url: str, limit: int = MAX_BYTES) -> str:
 API_AGENT = "JobHunter/1.0 (personal job search)"
 
 
-def fetch_api(url: str, data: dict[str, Any] | None = None, limit: int = 30_000_000) -> str:
+def fetch_api(
+    url: str, data: dict[str, Any] | None = None, limit: int = 30_000_000, timeout: float = 20
+) -> str:
     """A public job list (company career pages, Common Crawl): says who is asking, sends
-    JSON when data is given (Workday), and never waits more than 20 seconds."""
+    JSON when data is given (Workday), and gives up after `timeout` seconds."""
     import requests
 
     headers = {"user-agent": API_AGENT, "accept": "application/json, text/html;q=0.9"}
     try:
         if data is None:
-            resp = requests.get(url, headers=headers, timeout=20, stream=True)
+            resp = requests.get(url, headers=headers, timeout=timeout, stream=True)
         else:
-            resp = requests.post(url, headers=headers, json=data, timeout=20, stream=True)
+            resp = requests.post(url, headers=headers, json=data, timeout=timeout, stream=True)
     except requests.RequestException as exc:
         raise PostingError(f"couldn't reach the page ({exc.__class__.__name__})") from exc
     if resp.status_code in (401, 403, 429, 999):

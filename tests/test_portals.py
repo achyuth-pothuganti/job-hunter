@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
 
-from jobhunt import config, discover, explore, sources
+from jobhunt import config, crawl, discover, explore, sources
 from jobhunt.posting import PostingError
 
 GUID = "f3120bf4-745e-43d4-a550-ff499bafe46e"
@@ -299,3 +301,114 @@ def test_company_page_beats_a_job_board_copy(tmp_path: Path) -> None:
     assert row["url"] == "https://boards.greenhouse.io/acme/jobs/7" and row["source"] == "portals"
     assert store.get(row["id"]).description == "the full text"
     store.close()
+
+
+# --- Common Crawl seeding, time budget ---------------------------------------------------
+
+
+class Index:
+    """A fake Common Crawl index: 3 pages of Ashby addresses in each crawl, nothing else."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.boards: set[str] = {"acme0", "acme3"}  # the ids whose job list really loads
+
+    def __call__(self, url: str, data: Any = None) -> str:
+        self.calls.append(url)
+        if url.endswith("/collinfo.json"):
+            return json.dumps([{"id": "CC-MAIN-2026-49"}, {"id": "CC-MAIN-2026-45"},
+                               {"id": "CC-MAIN-2026-40"}])  # fmt: skip
+        if "-index?" in url:
+            q = parse_qs(urlsplit(url).query)
+            if q["url"] != ["jobs.ashbyhq.com/*"]:
+                raise PostingError("the page answered HTTP 404")  # no captures
+            if "showNumPages" in q:
+                return json.dumps({"pages": 3, "pageSize": 5, "blocks": 15})
+            page = int(q["page"][0])
+            crawl = url.split("/")[3]
+            lines = [
+                {"url": f"https://jobs.ashbyhq.com/acme{page * 2 + n}/job-{crawl}"}
+                for n in range(2)
+            ] + [{"url": "https://jobs.ashbyhq.com/"}]  # no company in it
+            return "\n".join(json.dumps(x) for x in lines)
+        if url.startswith("https://api.ashbyhq.com/posting-api/job-board/"):
+            slug = url.rsplit("/", 1)[1].split("?")[0]
+            if slug in self.boards:
+                return json.dumps({"jobs": [{"title": "Engineer", "descriptionPlain": "x"}]})
+        raise PostingError("the page answered HTTP 404")
+
+
+def test_seed_pages_through_the_index(tmp_path: Path) -> None:
+    store = explore.ListingStore(tmp_path / "explore.db")
+    web = Index()
+    report = crawl.seed(store, fetch=web, crawls=2, pages=2, check=3)
+    assert report.crawls == ["CC-MAIN-2026-49", "CC-MAIN-2026-45"]  # the newest 2
+    pages = [u for u in web.calls if "&page=" in u]
+    assert len(pages) == 4  # 2 pages (of 3) in each of 2 crawls
+    assert report.queued["ashby"] == 4  # acme0..acme3, the same in both crawls
+    assert report.checked == 3 and report.waiting == 1  # never more than asked at once
+    found = {c["slug"] for c in store.companies()}
+    assert found <= {"acme0", "acme3"} and all(c["via"] == "crawl" for c in store.companies())
+    again = crawl.seed(store, fetch=web, crawls=1, pages=0, check=10)
+    assert again.checked == 1 and again.waiting == 0
+    assert {c["slug"] for c in store.companies()} == {"acme0", "acme3"}
+    # The misses are remembered: a third run checks nothing again.
+    third = crawl.seed(store, fetch=web, crawls=1, pages=2, check=10)
+    assert third.queued["ashby"] == 0 and third.checked == 0  # all known already
+    assert "Ashby" in report.text()
+    assert not crawl.seed_due(store) and crawl.seed_due(store, date.today() + timedelta(days=8))
+    store.close()
+
+
+def test_seed_survives_a_broken_index(tmp_path: Path) -> None:
+    store = explore.ListingStore(tmp_path / "explore.db")
+
+    def down(url: str, data: Any = None) -> str:
+        raise PostingError("couldn't reach the page (ConnectionError)")
+
+    report = crawl.seed(store, fetch=down, crawls=1, pages=1, check=5)
+    assert report.errors and report.checked == 0
+    store.close()
+
+
+def test_time_budget_carries_over(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = config.load(home)
+    store = explore.ListingStore(explore.store_path(cfg))
+    for n in range(5):
+        store.watch("greenhouse", f"co{n}", f"Co {n}", "link")
+    clock = [1000.0]
+    monkeypatch.setattr(explore.time, "monotonic", lambda: clock[0])
+    read: list[str] = []
+
+    def web(url: str, data: Any = None) -> str:
+        slug = url.split("/boards/")[1].split("/")[0]
+        if "/jobs" in url:
+            read.append(slug)
+            clock[0] += 40  # each company page takes 40 "seconds"
+            return json.dumps({"jobs": []})
+        return json.dumps({"name": f"Co {slug[2:]}"})
+
+    entries = explore.watched_boards(cfg, store)
+    errors: list[str] = []
+    _, left = explore.read_portals(entries, store, web, errors, workers=1, deadline=1100)
+    assert read == ["co0", "co1", "co2"] and left == 2  # at 0, 40, 80 s; then out of time
+    # Next time the ones not read come first.
+    assert explore.watched_boards(cfg, store)[:2] == ["greenhouse:co3", "greenhouse:co4"]
+    # A refresh with no time left reads none and says so.
+    report = explore.refresh(cfg, store, fetch=web, sources=["portals"], budget=0)
+    assert report.portals_left == 5 and "left for the next refresh" in report.text()
+    store.close()
+
+
+def test_companies_cli(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from jobhunt import cli
+
+    cfg = config.load(home)
+    store = explore.ListingStore(explore.store_path(cfg))
+    store.watch("cats", "devselect/25605", "DevSelect", "link")
+    store.close()
+    assert cli.main(["companies", "list"]) == 0
+    assert "cats:devselect/25605" in capsys.readouterr().out
+    assert cli.main(["companies", "remove", "https://devselect.catsone.com/careers/25605"]) == 0
+    assert "Removed cats:devselect/25605" in capsys.readouterr().out
+    assert cli.main(["companies", "remove", "lever:nobody"]) != 0

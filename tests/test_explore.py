@@ -335,14 +335,15 @@ def test_refresh_finds_career_pages(cfg: config.Config) -> None:
     assert web.urls.count(quantum) == 1
     again = explore.refresh(cfg, store, fetch=web)
     assert web.urls.count(quantum) == 1 and again.discovered == []
-    # A site that keeps saying "too many requests" is asked once more, then left alone for
+    # A site that keeps saying "too many requests" is asked again (twice), then left alone for
     # the rest of the refresh; those names aren't remembered as misses.
     store._conn.execute("DELETE FROM probes")
     web.limited = {"smartrecruiters.com"}
     web.urls.clear()
     explore.refresh(cfg, store, fetch=web)
     asked = sum("smartrecruiters" in u for u in web.urls)
-    assert 2 <= asked <= 4  # Beta and QUANTUM may both be mid-request when it trips
+    tries = discover.RETRIES + 1
+    assert tries <= asked <= 2 * tries  # Beta and QUANTUM may both be mid-request when it trips
     assert "beta" not in store.probed_since("2000-01-01")
     web.limited = set()
     # Removed by you: never added back by a refresh.

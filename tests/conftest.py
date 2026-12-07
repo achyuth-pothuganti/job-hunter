@@ -172,3 +172,16 @@ def scrape_rows(**_: Any) -> list[dict[str, Any]]:
             "interval": "hourly",
         },
     ]
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests use fake fetchers only: any real web request fails loudly."""
+    import requests
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a test tried to use the network")
+
+    monkeypatch.setattr(requests, "get", refuse)
+    monkeypatch.setattr(requests, "post", refuse)
+    monkeypatch.setattr(requests.Session, "request", refuse)
