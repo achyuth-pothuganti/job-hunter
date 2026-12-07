@@ -145,3 +145,86 @@ def test_settings_page_can_turn_linkedin_on(home: Path) -> None:
     with pytest.raises(ValueError, match="sites"):
         settings_file.save(home, {"sites": []})
     assert "# also possible" in (home / "config.yaml").read_text()  # comments kept
+
+
+# --- Explore ------------------------------------------------------------------------------
+
+
+def explore_web(url: str, data: Any = None) -> str:
+    """Fake career pages: Acme's Greenhouse board loads; nothing else exists."""
+    import json
+
+    from jobhunt.posting import PostingError
+
+    gh = "https://boards-api.greenhouse.io/v1/boards/acme"
+    if url == gh:
+        return json.dumps({"name": "Acme"})
+    if url.startswith(f"{gh}/jobs"):
+        return json.dumps({"jobs": []})
+    raise PostingError("the page answered HTTP 404")
+
+
+def explore_scrape() -> Scrape:
+    indeed = [
+        row(10, site="indeed", job_url="https://www.indeed.com/viewjob?jk=10",
+            title="Python Developer", company="Acme",
+            job_url_direct="https://boards.greenhouse.io/acme/jobs/77", min_amount=70.0,
+            max_amount=90.0, interval="hourly", currency="USD"),
+        row(11, site="indeed", job_url="https://www.indeed.com/viewjob?jk=11",
+            title="Go Developer", company="Beta", job_url_direct=float("nan")),
+    ]  # fmt: skip
+    linkedin = [
+        row(20, title="Python Developer", company="Acme"),  # the same job as Indeed's
+        row(21, title="Data Engineer", company="Gamma", location="London, England"),
+    ]
+    return Scrape(linkedin=lambda kw: linkedin, others=lambda kw: indeed)
+
+
+def test_explore_reads_indeed_by_default_and_linkedin_when_asked(cfg: config.Config) -> None:
+    from jobhunt import explore
+
+    store = explore.ListingStore(explore.store_path(cfg))
+    scrape = explore_scrape()
+    explore.refresh(cfg, store, fetch=explore_web, scrape=scrape, sources=None)
+    assert {c["site_name"][0] for c in scrape.calls} == {"indeed"}
+    assert scrape.calls[0]["results_wanted"] == 100
+    scrape = explore_scrape()
+    report = explore.refresh(cfg, store, fetch=explore_web, scrape=scrape, linkedin=True)
+    [li] = scrape.linkedin_calls()
+    assert li["results_wanted"] == 50 and "job_type" not in li and "is_remote" not in li
+    assert report.per_source["indeed"] == 2 and report.per_source["linkedin"] == 2
+    rows = {r["title"]: r for r in store.rows()}
+    # Kept once (same company and title); everything else is kept, with flags.
+    assert sorted(rows) == ["Data Engineer", "Go Developer", "Python Developer"]
+    assert rows["Data Engineer"]["us_ok"] == 0 and rows["Data Engineer"]["source"] == "linkedin"
+    store.close()
+
+
+def test_explore_without_indeed(cfg: config.Config) -> None:
+    from jobhunt import explore
+
+    store = explore.ListingStore(explore.store_path(cfg))
+    scrape = explore_scrape()
+    explore.refresh(cfg, store, fetch=explore_web, scrape=scrape, indeed=False)
+    assert scrape.calls == []
+    explore.refresh(cfg, store, fetch=explore_web)  # a fake fetch and no scraper: no JobSpy
+    store.close()
+
+
+def test_direct_apply_link_is_kept_and_feeds_discovery(cfg: config.Config) -> None:
+    from jobhunt import explore
+
+    store = explore.ListingStore(explore.store_path(cfg))
+    explore.refresh(cfg, store, fetch=explore_web, scrape=explore_scrape(),
+                    sources=["indeed", "portals"])  # fmt: skip
+    rows = {r["title"]: r for r in store.rows()}
+    listing = store.get(rows["Python Developer"]["id"])
+    assert listing is not None
+    assert listing.apply_url == "https://boards.greenhouse.io/acme/jobs/77"
+    assert listing.as_job().url_direct == "https://boards.greenhouse.io/acme/jobs/77"
+    assert listing.salary.startswith("$70-$90 hourly")
+    assert store.get(rows["Go Developer"]["id"]).apply_url == ""  # type: ignore[union-attr]
+    watched = {(c["portal"], c["slug"]): c["via"] for c in store.companies()}
+    assert watched[("greenhouse", "acme")] == "link"  # from the apply link
+    assert any(company == "Acme" for company, _ in store.ats_texts())
+    store.close()

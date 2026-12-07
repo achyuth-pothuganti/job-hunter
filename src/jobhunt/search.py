@@ -292,8 +292,79 @@ def linkedin_args(cfg: Config, term: str, place: str, results: int) -> dict[str,
     }
 
 
+SITE_NAMES = {"linkedin": "LinkedIn", "indeed": "Indeed", "glassdoor": "Glassdoor",
+              "zip_recruiter": "ZipRecruiter", "google": "Google"}  # fmt: skip
+
+
+def site_args(cfg: Config, site: str, term: str, place: str, results: int) -> dict[str, Any]:
+    """One search on one JobSpy site. Indeed and Glassdoor apply age, remote and job type
+    together; LinkedIn gets linkedin_args."""
+    if site == "linkedin":
+        return linkedin_args(cfg, term, place, results)
+    return {
+        "site_name": [site],
+        "search_term": term,
+        "location": place,
+        "is_remote": cfg.remote_only,
+        "job_type": cfg.job_type or None,
+        "results_wanted": results,
+        "hours_old": cfg.hours_old or None,
+        "country_indeed": cfg.country,
+        "fetch_description": True,
+        "description_format": "markdown",
+        "enforce_annual_salary": False,
+        "verbose": 0,
+    }
+
+
 def _blocked(messages: list[str]) -> bool:
     return any(re.search(r"\b429\b|too many requests|blocked", m, re.I) for m in messages)
+
+
+def site_rows(
+    cfg: Config,
+    site: str,
+    scrape: Scraper | None,
+    errors: list[str],
+    *,
+    results: int,
+    terms: list[str] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[tuple[Mapping[str, Any], str]]:
+    """One JobSpy site's results, (row, label), one search per search term and location.
+    LinkedIn: at most LINKEDIN_SEARCHES searches, a pause of a few seconds between them.
+    When the site says too many requests (HTTP 429) it stops for this run and says so; it
+    never tries again in a loop."""
+    if scrape is None:
+        from jobspy import scrape_jobs as scrape
+
+    name = SITE_NAMES.get(site, site)
+    linked = site == "linkedin"
+    pairs = [(t, p) for t in (terms or cfg.search_terms) for p in (cfg.locations or [""])]
+    if linked and len(pairs) > LINKEDIN_SEARCHES:
+        errors.append(
+            f"LinkedIn: only the first {LINKEDIN_SEARCHES} of {len(pairs)} searches "
+            "(search term x location) are run, to stay under its limits"
+        )
+        pairs = pairs[:LINKEDIN_SEARCHES]
+    for n, (term, place) in enumerate(pairs):
+        if n and linked:
+            sleep(random.uniform(*LINKEDIN_PAUSE))
+        label = f"{term} / {place}" if place else term
+        said: list[str] = []
+        try:
+            with _jobspy_messages(said, f"{label} ({name})"):
+                frame = scrape(**site_args(cfg, site, term, place, results))
+        except Exception as exc:
+            said.append(f"{label} ({name}): {exc}")
+            frame = None
+        yield from ((row, label) for row in _rows(frame))
+        if _blocked(said):
+            errors.append(
+                LINKEDIN_BLOCKED if linked else f"{name} says too many requests, try again later"
+            )
+            return
+        errors += said
 
 
 def linkedin_rows(
@@ -305,35 +376,7 @@ def linkedin_rows(
     terms: list[str] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[tuple[Mapping[str, Any], str]]:
-    """LinkedIn results, (row, label), at most LINKEDIN_SEARCHES searches with a pause of a
-    few seconds between them. When LinkedIn says too many requests (HTTP 429) it stops for
-    this run and says so; it never tries again in a loop."""
-    if scrape is None:
-        from jobspy import scrape_jobs as scrape
-
-    pairs = [(t, p) for t in (terms or cfg.search_terms) for p in (cfg.locations or [""])]
-    if len(pairs) > LINKEDIN_SEARCHES:
-        errors.append(
-            f"LinkedIn: only the first {LINKEDIN_SEARCHES} of {len(pairs)} searches "
-            "(search term x location) are run, to stay under its limits"
-        )
-    for n, (term, place) in enumerate(pairs[:LINKEDIN_SEARCHES]):
-        if n:
-            sleep(random.uniform(*LINKEDIN_PAUSE))
-        label = f"{term} / {place}" if place else term
-        said: list[str] = []
-        try:
-            with _jobspy_messages(said, f"{label} (LinkedIn)"):
-                frame = scrape(**linkedin_args(cfg, term, place, results))
-        except Exception as exc:
-            said.append(f"{label} (LinkedIn): {exc}")
-            frame = None
-        rows = list(_rows(frame))
-        yield from ((row, label) for row in rows)
-        if _blocked(said):
-            errors.append(LINKEDIN_BLOCKED)
-            return
-        errors += said
+    return site_rows(cfg, "linkedin", scrape, errors, results=results, terms=terms, sleep=sleep)
 
 
 def too_old(posted: str | None, hours: int, today: date | None = None) -> bool:

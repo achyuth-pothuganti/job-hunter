@@ -580,11 +580,15 @@ class Board:
         calls = min(explore.ADZUNA_PAGES, az.calls_left) if use_adzuna else 0
         if use_adzuna and calls <= 0:
             raise HttpError(HTTPStatus.CONFLICT, "No Adzuna calls left in your budget.")
+        indeed = body.get("indeed", True) is not False
+        linkedin = body.get("linkedin") is True
 
         def work(app: App, task: Task) -> dict[str, Any]:
             task.messages.append(
-                "Reading job sources (about a minute). Nothing is scored, so this uses "
-                "no AI." + (f" Adzuna: up to {calls} call(s)." if calls else "")
+                "Reading job sources (a few minutes). Nothing is scored, so this uses "
+                "no AI."
+                + (f" Adzuna: up to {calls} call(s)." if calls else "")
+                + (" LinkedIn: at most 8 searches, a few seconds apart." if linkedin else "")
             )
             report = explore.refresh(
                 self.cfg,
@@ -594,6 +598,9 @@ class Board:
                 adzuna_calls=calls,
                 board_jobs=app.store.list(),
                 say=task.messages.append,
+                scrape=self._scrape,
+                indeed=indeed,
+                linkedin=linkedin,
             )
             task.messages.append(report.text())
             task.messages += [f"Note: {e}" for e in report.errors]

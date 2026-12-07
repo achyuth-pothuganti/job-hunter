@@ -84,6 +84,8 @@
         <div><button class="secondary" id="ex-filters" aria-controls="ex-side" aria-expanded="true">Filters</button>
           <b id="ex-count"></b> <span class="muted" id="ex-last"></span></div>
         <div class="ex-actions">
+          <label class="toggle" title="Indeed, through its public search (no login)"><input type="checkbox" id="ex-indeed" checked> Indeed</label>
+          <label class="toggle" title="No login. At most 8 searches, 50 results each, a few seconds apart; LinkedIn often says too many requests, and then it stops until the next refresh."><input type="checkbox" id="ex-linkedin"> Include LinkedIn (slower, may be rate-limited)</label>
           <label class="toggle" id="ex-az-wrap"><input type="checkbox" id="ex-az"> <span id="ex-az-text">Use Adzuna</span></label>
           <button class="ghost" id="ex-az-settings">Adzuna key…</button>
           <button class="secondary" id="ex-refresh">Refresh listings</button>
@@ -91,8 +93,8 @@
         </div>
       </div>
       <div class="ex-list" id="ex-list"></div>
-      <p class="muted ex-credit">Listings from Himalayas, Jobicy, Remote OK, Remotive, Dice and
-        company career pages; <a href="https://www.adzuna.com" target="_blank" rel="noopener">Jobs by Adzuna</a>.
+      <p class="muted ex-credit">Listings from Himalayas, Jobicy, Remote OK, Remotive, Dice, Indeed,
+        LinkedIn and company career pages; <a href="https://www.adzuna.com" target="_blank" rel="noopener">Jobs by Adzuna</a>.
         Each title links to the original posting. Browsing uses no AI: a job is scored only when you add it.</p>
     </section>
   </main>

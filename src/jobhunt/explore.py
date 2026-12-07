@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from jobhunt import crawl, discover, ranking
+from jobhunt import crawl, discover, ranking, search
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
 from jobhunt.posting import PostingError, fetch_api, fetch_html, html_to_text
@@ -45,6 +45,8 @@ SOURCES = {
     "remoteok": "Remote OK",
     "remotive": "Remotive",
     "dice": "Dice",
+    "indeed": "Indeed",
+    "linkedin": "LinkedIn",
     "portals": "Company career pages",
     "adzuna": "Adzuna",
     "alerts": "Job alert emails",
@@ -107,6 +109,7 @@ class Listing:
     level: str = ""  # junior, mid, senior, lead or ""
     pay_value: float | None = None  # lowest yearly pay, for sorting
     match: int | None = None  # how much of your resume it mentions, 0-100
+    apply_url: str = ""  # the company's own apply link, when the job board gives it
     found: str = ""
     seen: str = ""
 
@@ -123,6 +126,7 @@ class Listing:
             date_posted=self.posted or None,
             description=self.description or None,
             search=f"Explore ({SOURCES.get(self.source, self.source)})",
+            url_direct=self.apply_url or None,
         )
 
 
@@ -462,6 +466,41 @@ def read_portals(
     return out, left
 
 
+# Indeed and LinkedIn through JobSpy (no login), with the same limits as saved searches:
+# most results per search term. LinkedIn also runs at most 8 searches, a few seconds apart,
+# and stops for the run when it says too many requests.
+JOBSPY: dict[str, int] = {"indeed": 100, "linkedin": search.LINKEDIN_RESULTS}
+
+
+def jobspy_listings(
+    cfg: Config, site: str, scrape: search.Scraper | None, errors: list[str]
+) -> list[Listing]:
+    out = []
+    for row, label in search.site_rows(cfg, site, scrape, errors, results=JOBSPY[site]):
+        try:
+            job, _ = search.row_to_job(row, label)
+        except (KeyError, TypeError, ValueError):
+            continue
+        direct = job.url_direct or ""
+        out.append(
+            Listing(
+                url=job.url,
+                source=site,
+                title=job.title,
+                company=job.company or "",
+                location=job.location or "",
+                remote=job.remote,
+                job_type=job.job_type or "",
+                salary=job.salary or "",
+                posted=_day(job.date_posted),
+                description=job.description or "",
+                search=label,
+                apply_url=direct if direct.startswith(("https://", "http://")) else "",
+            )
+        )
+    return out
+
+
 FREE: dict[str, Callable[[Config, Fetch], list[Listing]]] = {
     "himalayas": himalayas,
     "jobicy": jobicy,
@@ -705,7 +744,7 @@ CREATE TABLE IF NOT EXISTS probes (
 COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
     "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
-    "software", "excluded", "workplace", "kinds", "level", "pay_value", "match",
+    "software", "excluded", "workplace", "kinds", "level", "pay_value", "match", "apply_url",
 )  # fmt: skip
 NEW_LISTING_COLUMNS = (
     ("software", "INTEGER NOT NULL DEFAULT 1"),
@@ -715,6 +754,7 @@ NEW_LISTING_COLUMNS = (
     ("level", "TEXT NOT NULL DEFAULT ''"),
     ("pay_value", "REAL"),
     ("match", "INTEGER"),
+    ("apply_url", "TEXT NOT NULL DEFAULT ''"),
 )
 SEARCH_SCHEMA = """
 CREATE INDEX IF NOT EXISTS listings_age ON listings (COALESCE(NULLIF(posted, ''), found));
@@ -1202,15 +1242,17 @@ class ListingStore:
         return [r["company"] for r in rows]
 
     def ats_texts(self) -> list[tuple[str, str]]:
-        """(company, link + text) for listings that mention a hiring system's address."""
-        hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters")
-        where = " OR ".join("instr(url, ?) OR instr(description, ?)" for _ in hosts)
+        """(company, links + text) for listings that mention a hiring system's address."""
+        hosts = discover.ATS_HOSTS
+        where = " OR ".join(
+            "instr(url, ?) OR instr(apply_url, ?) OR instr(description, ?)" for _ in hosts
+        )
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT company, url, description FROM listings WHERE {where}",
-                [h for h in hosts for _ in (0, 1)],
+                f"SELECT company, url, apply_url, description FROM listings WHERE {where}",
+                [h for h in hosts for _ in (0, 1, 2)],
             ).fetchall()
-        return [(r["company"], f"{r['url']}\n{r['description']}") for r in rows]
+        return [(r["company"], f"{r['url']}\n{r['apply_url']}\n{r['description']}") for r in rows]
 
 
 def _join(parts: Iterable[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
@@ -1386,13 +1428,20 @@ def refresh(
     board_jobs: Iterable[Job] = (),
     budget: float = BUDGET_SECONDS,
     say: Say = lambda _m: None,
+    scrape: search.Scraper | None = None,
+    indeed: bool = True,
+    linkedin: bool = False,
 ) -> RefreshReport:
     """Read the sources, look for new company career pages (from links in listings and the
-    names of companies you've seen), read every watched career page, and store it all."""
+    names of companies you've seen), read every watched career page, and store it all.
+    Indeed is read unless `indeed` is False, LinkedIn only when `linkedin` is True (it is
+    slow and blocks quickly). With a fake `fetch` and no `scrape` (tests), neither is."""
+    use_jobspy = scrape is not None or fetch is None
     fetch = fetch or _fetch_big
     report = RefreshReport()
     store.use_resume(your_resume(cfg))  # new listings get a match score
-    wanted = list(sources) if sources is not None else [*FREE, "portals"]
+    picked = [*(["indeed"] if indeed else []), *(["linkedin"] if linkedin else [])]
+    wanted = list(sources) if sources is not None else [*FREE, *picked, "portals"]
     batches: list[tuple[str, list[Listing]]] = []
     for name in wanted:
         if name not in FREE:
@@ -1402,6 +1451,10 @@ def refresh(
             batches.append((name, FREE[name](cfg, fetch)))
         except (PostingError, ValueError, KeyError) as exc:
             report.errors.append(f"{SOURCES[name]}: {exc}")
+    for name in [n for n in wanted if n in JOBSPY] if use_jobspy else []:
+        slow = " (slowly: a few seconds between searches)" if name == "linkedin" else ""
+        say(f"Reading {SOURCES[name]}{slow}...")
+        batches.append((name, jobspy_listings(cfg, name, scrape, report.errors)))
     if use_adzuna and adzuna_calls > 0:
         say("Reading Adzuna...")
         try:
@@ -1434,7 +1487,11 @@ def refresh(
             ],
             texts=[
                 *((j.company or "", f"{j.url}\n{j.description or ''}") for j in board),
-                *((i.company, f"{i.url}\n{i.description}") for _, items in batches for i in items),
+                *(
+                    (i.company, f"{i.url}\n{i.apply_url}\n{i.description}")
+                    for _, items in batches
+                    for i in items
+                ),
                 *store.ats_texts(),
             ],
             fetch=discover.polite(fetch),

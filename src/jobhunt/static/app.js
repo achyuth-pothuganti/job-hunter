@@ -1375,7 +1375,9 @@ $("co-form").addEventListener("submit", async (e) => {
 $("v-today").addEventListener("click", () => showView("today"));
 $("v-board").addEventListener("click", () => showView("board"));
 $("v-explore").addEventListener("click", () => showView("explore"));
-$("ex-refresh").addEventListener("click", () => runTask("explore/refresh", { adzuna: $("ex-az").checked }).then(() => { $("ex-az").checked = false; }));
+$("ex-refresh").addEventListener("click", () => runTask("explore/refresh", {
+  adzuna: $("ex-az").checked, indeed: $("ex-indeed").checked, linkedin: $("ex-linkedin").checked,
+}).then(() => { $("ex-az").checked = false; $("ex-linkedin").checked = false; }));
 $("ex-add").addEventListener("click", () => addListings([...ex.picked]));
 $("ex-az-settings").addEventListener("click", adzunaSettings);
 for (const id of FILTER_TEXTS) $(id).addEventListener("input", () => { if (id === "ex-company") ex.company = ""; searchSoon(); });
