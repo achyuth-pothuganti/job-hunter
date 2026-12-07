@@ -78,8 +78,11 @@ Interviewing → Offer** (and Closed). Drag a card to change its status. Click o
 
 Click **Explore** at the top. **Refresh listings** pulls hundreds of listings for your search
 terms from Himalayas, Jobicy, Remote OK, Remotive, Dice and company career pages
-(a minute or two, no AI, kept in `~/JobHunt/explore.db` for 21 days). Filter by clicking:
-remote, contract, open to US, pay listed, posted within, source, hidden companies. Tick jobs
+(a minute or two, no AI, kept in `~/JobHunt/explore.db` for 21 days). Everything found is
+kept and shown: no filter is on until you pick one. **Filters** (it shows how many are on)
+opens the panel: remote, contract, open to US, pay listed, software roles, hide your
+excluded titles/companies, hide jobs on your board, posted within, sources, companies to
+hide; **Clear all** turns them off. Your picks are remembered in this browser. Tick jobs
 and **Add selected** (or **Add** on one): only then is each job read in full and scored, and
 it appears on your board.
 
@@ -189,7 +192,8 @@ and *Forget* deletes it.
   interview request (Dec 8)") with Accept and Dismiss. Accept updates the job the same way
   the board does, so reply and interview dates and your stats stay right.
 - Job links in LinkedIn, Dice and Indeed alert emails go into Explore (source *Job alert
-  emails*); your title/company rules still hide what you don't want.
+  emails*); ones your title/company rules exclude are marked, and the *Hide my excluded
+  titles/companies* filter hides them.
 - `~/JobHunt/mail.db` keeps only each job email's message id, date, sender, subject and the
   suggestion. Email text is read for the moment and never stored.
 
@@ -203,7 +207,8 @@ site passwords or cookies and never signs in for you.
   next step as it appears. You click Next, Review and Submit; it never does.
 - **Send this search to Explore**: on a Dice, LinkedIn or Indeed results page (one of your
   saved searches), click the Job Hunter button. The jobs listed there go into Explore
-  (source *Your saved searches*) without AI; your title/company rules still apply. For more,
+  (source *Your saved searches*) without AI; ones your title/company rules exclude are
+  marked (a filter on the page). For more,
   go to the next page and click again.
 
 ## Every day (terminal)

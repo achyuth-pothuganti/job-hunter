@@ -53,8 +53,10 @@ def test_send_a_search_to_explore(board: Any) -> None:  # noqa: F811
         {"url": "https://www.linkedin.com/jobs/view/4012345680/", "title": ""},
     ]  # fmt: skip
     r = c.post("/api/explore/import", {"site": "LinkedIn", "query": "python", "items": items})
-    assert r == {"sent": 2, "new": 1, "known": 0, "hidden": 1}  # "senior" is in your rules
-    [row] = [x for x in b.listings.rows() if x["source"] == "sent"]
+    assert r == {"sent": 2, "new": 2, "known": 0, "hidden": 1}  # "senior" is in your rules
+    sent = {x["title"]: x for x in b.listings.rows() if x["source"] == "sent"}
+    assert "senior" in sent.pop("Senior Go Engineer")["excluded"]  # kept, flagged
+    [row] = sent.values()
     assert row["url"] == "https://www.linkedin.com/jobs/view/4012345678"
     assert row["remote"] and row["contract"] and row["salary"].startswith("$70")
     assert row["search"] == "LinkedIn search: python"

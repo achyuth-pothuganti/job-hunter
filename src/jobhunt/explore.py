@@ -49,7 +49,7 @@ SOURCES = {
     "alerts": "Job alert emails",
     "sent": "Your saved searches",
 }
-# Broad feeds (every remote job) are narrowed to software roles; searches are kept whole.
+# Titles that look like software roles: a filter you can tick on the page.
 SOFTWARE = re.compile(
     r"\b(develop(er|ment)|engineer(ing)?|programmer|architect|devops|sre|full[\s-]?stack|"
     r"back[\s-]?end|front[\s-]?end|software|python|django|java|react|node|cloud|data|"
@@ -99,6 +99,8 @@ class Listing:
     id: int | None = None
     contract: bool = False
     us_ok: bool = True
+    software: bool = True  # the title looks like a software role
+    excluded: str = ""  # why your title/company rules would skip it ("" = they don't)
     found: str = ""
     seen: str = ""
 
@@ -427,7 +429,6 @@ FREE: dict[str, Callable[[Config, Fetch], list[Listing]]] = {
     "remotive": remotive,
     "dice": dice,
 }
-BROAD = {"jobicy", "remoteok", "remotive", "portals"}
 
 
 # --- Adzuna: your own key, a strict call budget ----------------------------------------
@@ -651,6 +652,7 @@ CREATE TABLE IF NOT EXISTS probes (
 COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
     "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
+    "software", "excluded",
 )  # fmt: skip
 
 
@@ -662,6 +664,13 @@ class ListingStore:
         self._lock = threading.RLock()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(listings)")}
+        for name, decl in (
+            ("software", "INTEGER NOT NULL DEFAULT 1"),
+            ("excluded", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in cols:  # files made by older versions
+                self._conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
         self._recheck_us()
 
     def close(self) -> None:
@@ -691,8 +700,15 @@ class ListingStore:
                 if row is not None:
                     c.execute(
                         "UPDATE listings SET seen = ?, posted = CASE WHEN ? != '' THEN ? "
-                        "ELSE posted END WHERE id = ?",
-                        (today, item.posted, item.posted, row["id"]),
+                        "ELSE posted END, software = ?, excluded = ? WHERE id = ?",
+                        (
+                            today,
+                            item.posted,
+                            item.posted,
+                            int(item.software),
+                            item.excluded,
+                            row["id"],
+                        ),
                     )
                     known += 1
                     continue
@@ -703,6 +719,7 @@ class ListingStore:
                     "remote": None if item.remote is None else int(item.remote),
                     "contract": int(item.contract),
                     "us_ok": int(item.us_ok),
+                    "software": int(item.software),
                     "description": item.description[:60_000],
                     "found": today,
                     "seen": today,
@@ -736,7 +753,8 @@ class ListingStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, url, source, title, company, location, remote, contract, us_ok, "
-                "job_type, salary, posted, search, found, length(description) AS text_len "
+                "software, excluded, job_type, salary, posted, search, found, "
+                "length(description) AS text_len "
                 "FROM listings ORDER BY COALESCE(NULLIF(posted, ''), found) DESC, id DESC"
             ).fetchall()
         return [dict(r) for r in rows]
@@ -753,6 +771,7 @@ class ListingStore:
         data["remote"] = None if data["remote"] is None else bool(data["remote"])
         data["contract"] = bool(data["contract"])
         data["us_ok"] = bool(data["us_ok"])
+        data["software"] = bool(data["software"])
         return Listing(**data)
 
     # --- company career pages (see discover.py) ----------------------------------------
@@ -861,7 +880,9 @@ class RefreshReport:
             f"from {got or 'none'}",
         ]
         if self.hidden:
-            parts.append(f"{self.hidden} hidden by your title/company rules")
+            parts.append(
+                f"{self.hidden} match your excluded titles/companies (a filter on the page)"
+            )
         if self.adzuna_calls:
             parts.append(f"{self.adzuna_calls} Adzuna call(s) used")
         if self.discovered:
@@ -943,6 +964,8 @@ def refresh(
         if before or found.found:
             batches.append(("portals", portal_items))
         report.errors += [f"{SOURCES['portals']}: {e}" for e in errors]
+    # Nothing is dropped here: every listing is stored with flags (software role? would your
+    # title/company rules skip it?) and you choose the filters on the page.
     keep: list[Listing] = []
     rules = _rules_only(cfg)
     for name, items in batches:
@@ -950,15 +973,8 @@ def refresh(
         for item in items:
             if not item.url.startswith(("https://", "http://")) or not item.title:
                 continue
-            if name in BROAD and not SOFTWARE.search(item.title):
-                continue
-            item = _finish(item)
-            # Your title words and companies to avoid still apply; remote/contract don't:
-            # those are filters you click on the page.
-            reason = drop_without_description(drop_reason(item.as_job(), None, rules))
-            if reason:
-                report.hidden += 1
-                continue
+            item = _flag(_finish(item), rules)
+            report.hidden += bool(item.excluded)
             keep.append(item)
             count += 1
         report.per_source[name] = count
@@ -968,21 +984,36 @@ def refresh(
 
 
 def add_found(cfg: Config, store: ListingStore, items: Iterable[Listing]) -> tuple[int, int, int]:
-    """Listings found elsewhere (job links in alert emails, a results page you sent).
-    Your title/company rules hide some, as on a refresh. Returns (new, known, hidden)."""
+    """Listings found elsewhere (job links in alert emails, a results page you sent), stored
+    with the same flags as on a refresh. Returns (new, known, how many your title/company
+    rules would skip)."""
     rules = _rules_only(cfg)
     keep: list[Listing] = []
     hidden = 0
     for item in items:
         if not item.url.startswith(("https://", "http://")) or not item.title:
             continue
-        item = _finish(item)
-        if drop_without_description(drop_reason(item.as_job(), None, rules)):
-            hidden += 1
-            continue
+        item = _flag(_finish(item), rules)
+        hidden += bool(item.excluded)
         keep.append(item)
     new, known = store.save(keep)
     return new, known, hidden
+
+
+def _flag(item: Listing, rules: Config) -> Listing:
+    item.software = bool(SOFTWARE.search(item.title))
+    item.excluded = drop_without_description(drop_reason(item.as_job(), None, rules)) or ""
+    return item
+
+
+def wanted(row: dict[str, Any], cfg: Config) -> bool:
+    """A listing that fits your settings (remote_only, job_type, your title/company rules):
+    what the morning run and Today count. The page itself filters only as you choose."""
+    if row.get("excluded"):
+        return False
+    if cfg.remote_only and not row.get("remote"):
+        return False
+    return not (cfg.job_type == "contract" and not row.get("contract"))
 
 
 def _rules_only(cfg: Config) -> Config:

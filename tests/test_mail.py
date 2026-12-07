@@ -200,12 +200,13 @@ def test_check_suggests_and_never_changes_a_job(board: Any) -> None:  # noqa: F8
     assert report.candidates == 3 and report.suggestions == 2
     assert b.app.require(job.id).status == before  # nothing changed by itself
 
-    # Alert links went into Explore; the senior one is hidden by the title rules.
+    # Alert links went into Explore; the senior one is flagged by the title rules.
     alerts = [r for r in b.listings.rows() if r["source"] == "alerts"]
     assert "senior" in b.cfg.exclude_title_words
-    assert [(r["url"], r["title"]) for r in alerts] == [
+    assert [(r["url"], r["title"]) for r in alerts if not r["excluded"]] == [
         ("https://www.linkedin.com/jobs/view/4012345678", "Python Developer")
     ]
+    assert [r["title"] for r in alerts if r["excluded"]] == ["Senior Go Engineer"]
 
     # Only id, date, sender, subject and the suggestion are kept.
     assert SECRET.encode() not in (b.cfg.root / "mail.db").read_bytes()

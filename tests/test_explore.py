@@ -187,8 +187,11 @@ def test_refresh_stores_filters_and_dedupes(cfg: config.Config) -> None:
     web = Web()
     report = explore.refresh(cfg, store, fetch=web)
     rows = {r["title"]: r for r in store.rows()}
-    assert "Marketing Manager" not in rows  # broad feeds keep software roles only
-    assert "Junior Python Developer" not in rows and report.hidden == 1  # your title rule
+    # Nothing is dropped: flags let you filter on the page.
+    assert not rows["Marketing Manager"]["software"] and rows["Marketing Manager"]["excluded"] == ""
+    junior = rows["Junior Python Developer"]
+    assert junior["software"] and "junior" in junior["excluded"] and report.hidden == 1
+    assert explore.wanted(rows["Senior Python Engineer"], cfg) and not explore.wanted(junior, cfg)
     senior = rows["Senior Python Engineer"]
     assert senior["contract"] and senior["remote"] and senior["us_ok"]
     assert senior["salary"] == "$90-$110 hourly" and senior["posted"] == "2026-12-07"
@@ -317,9 +320,15 @@ def test_refresh_finds_career_pages(cfg: config.Config) -> None:
     assert watched["greenhouse", "acme"]["via"] == "name"
     assert watched["greenhouse", "acme"]["name"] == "Acme"
     assert watched["greenhouse", "acme"]["jobs"] == 2
-    assert "Acme (Greenhouse)" in report.text() and report.per_source["portals"] == 3
+    assert "Acme (Greenhouse)" in report.text() and report.per_source["portals"] == 4
     titles = {r["title"]: r for r in store.rows() if r["source"] == "portals"}
-    assert set(titles) == {"Python Engineer", "Python Dev", "Backend Engineer"}  # no Sales
+    assert set(titles) == {
+        "Python Engineer",
+        "Python Dev",
+        "Backend Engineer",
+        "Sales Representative",
+    }
+    assert not titles["Sales Representative"]["software"]
     assert titles["Python Dev"]["contract"] and titles["Python Dev"]["remote"]
     # A miss is remembered for 30 days.
     quantum = "https://apply.workable.com/api/v1/widget/accounts/quantum"

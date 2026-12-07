@@ -139,20 +139,19 @@ def build(
             "tailor": len(tailor),
         },
         "suggestions": mail.suggestions(app),
-        "explore": _explore(listings, {j.url for j in jobs}, today),
+        "explore": _explore(listings, {j.url for j in jobs}, today, app.cfg),
         "stats": tracking.stats(jobs, today),
         "morning": daily.last_report(cfg.root),
         "schedule": schedule or daily.schedule_status(),
     }
 
 
-def _explore(listings: explore.ListingStore, on_board: set[str], today: date) -> dict[str, Any]:
+def _explore(
+    listings: explore.ListingStore, on_board: set[str], today: date, cfg: Any
+) -> dict[str, Any]:
+    """New listings that fit your settings (remote_only, job_type, excluded titles)."""
     since = (today - timedelta(days=1)).isoformat()
-    rows = [
-        r
-        for r in listings.rows()
-        if r["remote"] and r["contract"] and r["us_ok"] and r["url"] not in on_board
-    ]
+    rows = [r for r in listings.rows() if explore.wanted(r, cfg) and r["url"] not in on_board]
     new = [r for r in rows if (r.get("found") or "") >= since]
     new.sort(key=lambda r: r.get("posted") or "", reverse=True)
     keep = ("id", "title", "company", "salary", "posted", "source", "url")

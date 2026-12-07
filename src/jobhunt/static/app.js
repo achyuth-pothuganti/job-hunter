@@ -1023,9 +1023,10 @@ async function loadExplore() {
   const d = await attempt(() => api("explore"));
   if (!d) return;
   ex.data = d;
-  if (!ex.loaded) { // first time: every source ticked
+  if (!ex.loaded) { // first time: every source ticked, except ones you unticked before
     ex.loaded = true;
-    for (const k of Object.keys(d.sources)) ex.sources.add(k);
+    const off = new Set(savedFilters().off || []);
+    for (const k of Object.keys(d.sources)) if (!off.has(k)) ex.sources.add(k);
   }
   const known = new Set(d.listings.map((l) => l.id));
   for (const id of [...ex.picked]) if (!known.has(id)) ex.picked.delete(id);
@@ -1057,6 +1058,8 @@ function exploreMatches() {
     if ($("ex-contract").checked && !l.contract) return false;
     if ($("ex-us").checked && !l.us_ok) return false;
     if ($("ex-pay").checked && !l.salary) return false;
+    if ($("ex-soft").checked && !l.software) return false;
+    if ($("ex-rules").checked && l.excluded) return false;
     if ($("ex-hide-board").checked && l.job_id) return false;
     if (ex.days) { const a = ageDays(l); if (a === null || a > ex.days) return false; }
     const co = (l.company || "").toLowerCase();
@@ -1111,6 +1114,7 @@ function exploreRow(l) {
         l.job_type && !/^contract$/i.test(l.job_type) && h("span", { class: "chip", text: l.job_type }),
         l.salary && h("span", { class: "chip", text: l.salary }),
         l.search && h("span", { class: "chip", text: `search: ${l.search}` }),
+        l.excluded && h("span", { class: "chip warn", title: "Your excluded titles/companies in Settings", text: `excluded: ${l.excluded}` }),
       )),
     h("div", { class: "side" },
       h("span", { text: `${ageText(l)} · ${ex.data.sources[l.source] || l.source}` }),
@@ -1139,8 +1143,59 @@ function updateAddButton() {
   $("ex-add").textContent = n ? `Add ${n} selected` : "Add selected";
 }
 
+// --- Explore filters: nothing is on until you pick it; your picks are remembered --------
+const FILTER_BOXES = ["ex-remote", "ex-contract", "ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board"];
+const FILTER_KEY = "jobhunt-explore-filters";
+
+function savedFilters() {
+  try { return JSON.parse(localStorage.getItem(FILTER_KEY) || "{}"); } catch { return {}; }
+}
+
+function saveFilters() {
+  const d = ex.data;
+  const off = d ? Object.keys(d.sources).filter((k) => !ex.sources.has(k)) : savedFilters().off || [];
+  const boxes = Object.fromEntries(FILTER_BOXES.map((id) => [id, $(id).checked]));
+  localStorage.setItem(FILTER_KEY, JSON.stringify({
+    boxes, off, days: ex.days, q: $("ex-q").value, hideCo: $("ex-hide-co").value, side: !$("ex-side").hidden,
+  }));
+}
+
+function restoreFilters() {
+  const f = savedFilters();
+  for (const id of FILTER_BOXES) $(id).checked = Boolean((f.boxes || {})[id]);
+  ex.days = f.days || 0;
+  $("ex-q").value = f.q || "";
+  $("ex-hide-co").value = f.hideCo || "";
+  $("ex-side").hidden = f.side === false;
+}
+
+function activeFilters() {
+  const d = ex.data;
+  let n = FILTER_BOXES.filter((id) => $(id).checked).length;
+  if (ex.days) n++;
+  if ($("ex-q").value.trim()) n++;
+  if ($("ex-hide-co").value.trim()) n++;
+  if (d && Object.keys(d.sources).some((k) => !ex.sources.has(k))) n++;
+  return n;
+}
+
+function clearFilters() {
+  for (const id of FILTER_BOXES) $(id).checked = false;
+  ex.days = 0;
+  $("ex-q").value = "";
+  $("ex-hide-co").value = "";
+  if (ex.data) for (const k of Object.keys(ex.data.sources)) ex.sources.add(k);
+  ex.limit = 200;
+  renderExploreSide();
+  renderExplore();
+}
+
 function renderExplore() {
   const d = ex.data;
+  saveFilters();
+  const n = activeFilters();
+  $("ex-filters").textContent = n ? `Filters (${n})` : "Filters";
+  $("ex-filters").setAttribute("aria-expanded", String(!$("ex-side").hidden));
   if (!d) return;
   const rows = exploreMatches();
   $("ex-count").textContent = `${rows.length} of ${d.listings.length} listings`;
@@ -1150,7 +1205,9 @@ function renderExplore() {
     list.replaceChildren(h("div", { class: "ex-empty" },
       h("p", { text: "No listings yet. Click Refresh listings: it reads several job sites for your searches (about a minute, no AI)." })));
   } else if (!rows.length) {
-    list.replaceChildren(h("div", { class: "ex-empty", text: "Nothing matches these filters. Untick some on the left." }));
+    list.replaceChildren(h("div", { class: "ex-empty" },
+      h("p", { text: "Nothing matches these filters." }),
+      h("button", { class: "secondary small", onclick: clearFilters, text: "Clear all filters" })));
   } else {
     const shown = rows.slice(0, ex.limit);
     put(list, shown.map(exploreRow),
@@ -1243,9 +1300,12 @@ $("v-explore").addEventListener("click", () => showView("explore"));
 $("ex-refresh").addEventListener("click", () => runTask("explore/refresh", { adzuna: $("ex-az").checked }).then(() => { $("ex-az").checked = false; }));
 $("ex-add").addEventListener("click", () => addListings([...ex.picked]));
 $("ex-az-settings").addEventListener("click", adzunaSettings);
-for (const id of ["ex-q", "ex-remote", "ex-contract", "ex-us", "ex-pay", "ex-hide-board", "ex-hide-co"]) {
+for (const id of ["ex-q", "ex-hide-co", ...FILTER_BOXES]) {
   $(id).addEventListener("input", () => { ex.limit = 200; renderExplore(); });
 }
+$("ex-clear").addEventListener("click", clearFilters);
+$("ex-filters").addEventListener("click", () => { $("ex-side").hidden = !$("ex-side").hidden; renderExplore(); });
+restoreFilters();
 
 refresh();
 showView(sessionStorage.getItem("jobhunt-view") || "today");

@@ -87,8 +87,8 @@ def _only_one(root: Path) -> Iterator[bool]:
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def _matching(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [r for r in rows if r["remote"] and r["contract"] and r["us_ok"]]
+def _matching(rows: list[dict[str, Any]], cfg: Any) -> list[dict[str, Any]]:
+    return [r for r in rows if explore.wanted(r, cfg)]
 
 
 def run(
@@ -124,7 +124,7 @@ def run(
             out.ok = False
             out.lines.append(f"Explore refresh failed: {exc}")
             say(out.lines[-1])
-        fresh = [r for r in _matching(listings.rows()) if r["id"] not in before]
+        fresh = [r for r in _matching(listings.rows(), app.cfg) if r["id"] not in before]
         out.new_listings = sum(1 for r in fresh if r["url"] not in on_board)
         if find_jobs:
             say("Running your saved searches (scores and tailors with Claude)...")

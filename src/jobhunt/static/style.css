@@ -321,3 +321,7 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .set-modes { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
 .set-mode { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: baseline; font-size: 13px; }
 .set-mode input { width: auto; margin: 0; }
+.ex-side-head { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+.ex-side-head h3 { margin: 0; }
+#ex-filters { margin-right: 8px; }
+.chip.warn { color: var(--muted); border-style: dashed; }

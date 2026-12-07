@@ -45,14 +45,17 @@
   <main class="board" id="board" aria-label="Job board" hidden></main>
 
   <main class="explore" id="explore" aria-label="Explore listings" hidden>
-    <aside class="ex-side" aria-label="Filters">
+    <aside class="ex-side" id="ex-side" aria-label="Filters">
       <input id="ex-q" type="search" placeholder="Search: python django aws…" aria-label="Search listings">
-      <h3>Show only</h3>
-      <label class="toggle"><input type="checkbox" id="ex-remote" checked> Remote</label>
-      <label class="toggle"><input type="checkbox" id="ex-contract" checked> Contract</label>
-      <label class="toggle"><input type="checkbox" id="ex-us" checked> Open to US</label>
+      <div class="ex-side-head"><h3>Show only</h3>
+        <button class="ghost small" id="ex-clear" type="button">Clear all</button></div>
+      <label class="toggle"><input type="checkbox" id="ex-remote"> Remote</label>
+      <label class="toggle"><input type="checkbox" id="ex-contract"> Contract</label>
+      <label class="toggle"><input type="checkbox" id="ex-us"> Open to US</label>
       <label class="toggle"><input type="checkbox" id="ex-pay"> Pay listed</label>
-      <label class="toggle"><input type="checkbox" id="ex-hide-board" checked> Hide jobs on my board</label>
+      <label class="toggle"><input type="checkbox" id="ex-soft"> Software roles</label>
+      <label class="toggle"><input type="checkbox" id="ex-rules"> Hide my excluded titles/companies</label>
+      <label class="toggle"><input type="checkbox" id="ex-hide-board"> Hide jobs on my board</label>
       <h3>Posted</h3>
       <div class="ex-days" id="ex-days"></div>
       <h3>Sources</h3>
@@ -64,7 +67,8 @@
     </aside>
     <section class="ex-main">
       <div class="ex-bar">
-        <div><b id="ex-count"></b> <span class="muted" id="ex-last"></span></div>
+        <div><button class="secondary" id="ex-filters" aria-controls="ex-side" aria-expanded="true">Filters</button>
+          <b id="ex-count"></b> <span class="muted" id="ex-last"></span></div>
         <div class="ex-actions">
           <label class="toggle" id="ex-az-wrap"><input type="checkbox" id="ex-az"> <span id="ex-az-text">Use Adzuna</span></label>
           <button class="ghost" id="ex-az-settings">Adzuna key…</button>
