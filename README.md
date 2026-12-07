@@ -51,6 +51,20 @@ Offer** (and Closed). Drag a card to change its status. Click one for the detail
   + Add job; its job links are picked out and added the same way
 - **Find jobs**: runs the search in the background with live progress
 
+### Explore (many listings, you filter)
+
+Click **Explore** at the top. **Refresh listings** pulls hundreds of listings for your search
+terms from Himalayas, Jobicy, Remote OK, Remotive, Dice and your `companies` career pages
+(about a minute, no AI, kept in `~/JobHunt/explore.db` for 21 days). Filter by clicking:
+remote, contract, open to US, pay listed, posted within, source, hidden companies. Tick jobs
+and **Add selected** (or **Add** on one): only then is each job read in full and scored, and
+it appears on your board.
+
+Adzuna is optional: **Add Adzuna key…** saves your App ID and Key on this Mac only
+(`~/JobHunt/adzuna.json`, never shown again). It is used only when you tick *Use Adzuna this
+time*: one call per search term, and never past the call limit you set (the free trial has
+25 calls in total).
+
 ### Apply helper (Chrome, Edge, Brave, Arc)
 
 A toolbar button that fills a job application form for you: name, email, phone, LinkedIn,

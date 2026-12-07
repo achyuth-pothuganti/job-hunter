@@ -98,7 +98,8 @@ function schedulePoll() {
     lastTaskSeen = null;
     const r = state.task.result || {};
     if (state.task.state === "done") toast(`${state.task.label}: done`);
-    if (r.job_id) select(r.job_id);
+    if (!$("explore").hidden) loadExplore();
+    else if (r.job_id) select(r.job_id);
     else if (state.selected) select(state.selected);
   }
   if (running) lastTaskSeen = state.task.id;
@@ -571,4 +572,204 @@ $("scrim").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawer").hidden && !document.querySelector("dialog[open]")) closeDrawer(); });
 for (const id of ["q", "f-remote", "f-contract", "f-closed"]) $(id).addEventListener("input", renderBoard);
 
+// --- Explore: many listings, you filter, nothing is scored until you add -------------
+const ex = { data: null, days: 0, sources: new Set(), picked: new Set(), open: new Set(), limit: 200, loaded: false };
+const DAY_CHOICES = [[0, "Any time"], [1, "24 h"], [3, "3 days"], [7, "7 days"], [14, "14 days"]];
+
+function showView(name) {
+  const explore = name === "explore";
+  $("board").hidden = explore;
+  $("explore").hidden = !explore;
+  $("board-filters").style.visibility = explore ? "hidden" : "visible";
+  $("v-board").classList.toggle("on", !explore);
+  $("v-explore").classList.toggle("on", explore);
+  $("v-board").setAttribute("aria-pressed", String(!explore));
+  $("v-explore").setAttribute("aria-pressed", String(explore));
+  if (explore) { closeDrawer(); loadExplore(); }
+  sessionStorage.setItem("jobhunt-view", name);
+}
+
+async function loadExplore() {
+  const d = await attempt(() => api("explore"));
+  if (!d) return;
+  ex.data = d;
+  if (!ex.loaded) { // first time: every source ticked
+    ex.loaded = true;
+    for (const k of Object.keys(d.sources)) ex.sources.add(k);
+  }
+  const known = new Set(d.listings.map((l) => l.id));
+  for (const id of [...ex.picked]) if (!known.has(id)) ex.picked.delete(id);
+  renderExploreSide();
+  renderExplore();
+}
+
+function ageDays(l) {
+  const day = l.posted || l.found;
+  if (!day) return null;
+  return Math.max(0, Math.round((Date.now() - new Date(`${day}T12:00:00`)) / 86400000));
+}
+
+function ageText(l) {
+  const n = ageDays(l);
+  if (n === null) return "";
+  return n === 0 ? "today" : n === 1 ? "1 day ago" : `${n} days ago`;
+}
+
+function exploreMatches() {
+  const d = ex.data;
+  if (!d) return [];
+  const flat = (s) => s.toLowerCase().replace(/[-/]/g, " ");
+  const words = $("ex-q").value.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const hideCo = $("ex-hide-co").value.toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+  return d.listings.filter((l) => {
+    if (!ex.sources.has(l.source)) return false;
+    if ($("ex-remote").checked && !l.remote) return false;
+    if ($("ex-contract").checked && !l.contract) return false;
+    if ($("ex-us").checked && !l.us_ok) return false;
+    if ($("ex-pay").checked && !l.salary) return false;
+    if ($("ex-hide-board").checked && l.job_id) return false;
+    if (ex.days) { const a = ageDays(l); if (a === null || a > ex.days) return false; }
+    const co = (l.company || "").toLowerCase();
+    if (hideCo.some((c) => co.includes(c))) return false;
+    const text = flat(`${l.title} ${l.company} ${l.location} ${l.job_type} ${l.search}`);
+    return !words.some((w) => !text.includes(flat(w)));
+  });
+}
+
+function renderExploreSide() {
+  const d = ex.data;
+  $("ex-days").replaceChildren(...DAY_CHOICES.map(([n, label]) => h("button", {
+    class: ex.days === n ? "on" : "", text: label,
+    onclick: () => { ex.days = n; renderExploreSide(); renderExplore(); },
+  })));
+  const counts = {};
+  for (const l of d.listings) counts[l.source] = (counts[l.source] || 0) + 1;
+  $("ex-sources").replaceChildren(...Object.entries(d.sources).map(([k, name]) => {
+    const box = h("input", { type: "checkbox" });
+    box.checked = ex.sources.has(k);
+    box.addEventListener("change", () => { if (box.checked) ex.sources.add(k); else ex.sources.delete(k); renderExplore(); });
+    return h("label", { class: "toggle" }, box, name, h("span", { class: "n muted", text: counts[k] || 0 }));
+  }));
+  const az = d.adzuna;
+  $("ex-az-wrap").hidden = !az.ready;
+  $("ex-az").disabled = az.calls_left <= 0;
+  if (az.calls_left <= 0) $("ex-az").checked = false;
+  $("ex-az-text").textContent = az.calls_left > 0
+    ? `Use Adzuna this time (${d.adzuna_per_refresh} of ${az.calls_left} calls left)`
+    : "Adzuna: no calls left";
+  $("ex-az-settings").textContent = az.ready ? "Adzuna key…" : "Add Adzuna key…";
+}
+
+function exploreRow(l) {
+  const box = h("input", { type: "checkbox", "aria-label": `Pick ${l.title}` });
+  box.checked = ex.picked.has(l.id);
+  box.disabled = Boolean(l.job_id);
+  box.addEventListener("change", () => {
+    if (box.checked) ex.picked.add(l.id); else ex.picked.delete(l.id);
+    updateAddButton();
+  });
+  const row = h("div", { class: `ex-row${l.job_id ? " on-board" : ""}` },
+    box,
+    h("div", {},
+      h("a", { class: "t", href: l.url, target: "_blank", rel: "noopener noreferrer", text: l.title }),
+      h("div", { class: "sub", text: [l.company, l.location].filter(Boolean).join(" · ") }),
+      h("div", { class: "chips" },
+        l.remote && h("span", { class: "chip on", text: "Remote" }),
+        l.contract && h("span", { class: "chip on", text: "Contract" }),
+        l.job_type && !/^contract$/i.test(l.job_type) && h("span", { class: "chip", text: l.job_type }),
+        l.salary && h("span", { class: "chip", text: l.salary }),
+        l.search && h("span", { class: "chip", text: `search: ${l.search}` }),
+      )),
+    h("div", { class: "side" },
+      h("span", { text: `${ageText(l)} · ${ex.data.sources[l.source] || l.source}` }),
+      l.job_id
+        ? h("button", { class: "ghost small", onclick: () => { showView("board"); select(l.job_id); }, text: `On board #${l.job_id}` })
+        : h("button", { class: "secondary small", onclick: () => addListings([l.id]), text: "Add" }),
+      l.text_len > 0 && h("button", { class: "ghost small", onclick: () => toggleText(l, row), text: ex.open.has(l.id) ? "Hide text" : "Preview" })),
+  );
+  if (ex.open.has(l.id)) showText(l, row);
+  return row;
+}
+
+async function showText(l, row) {
+  const d = await attempt(() => api(`explore/${l.id}`));
+  if (d && ex.open.has(l.id)) row.append(h("div", { class: "pre", text: d.description || "(no text)" }));
+}
+
+function toggleText(l, row) {
+  if (ex.open.has(l.id)) ex.open.delete(l.id); else ex.open.add(l.id);
+  row.replaceWith(exploreRow(l));
+}
+
+function updateAddButton() {
+  const n = ex.picked.size;
+  $("ex-add").disabled = n === 0;
+  $("ex-add").textContent = n ? `Add ${n} selected` : "Add selected";
+}
+
+function renderExplore() {
+  const d = ex.data;
+  if (!d) return;
+  const rows = exploreMatches();
+  $("ex-count").textContent = `${rows.length} of ${d.listings.length} listings`;
+  $("ex-last").textContent = d.last ? `· refreshed ${d.last.at.replace("T", " ").slice(0, 16)}` : "· never refreshed";
+  const list = $("ex-list");
+  if (!d.listings.length) {
+    list.replaceChildren(h("div", { class: "ex-empty" },
+      h("p", { text: "No listings yet. Click Refresh listings: it reads several job sites for your searches (about a minute, no AI)." })));
+  } else if (!rows.length) {
+    list.replaceChildren(h("div", { class: "ex-empty", text: "Nothing matches these filters. Untick some on the left." }));
+  } else {
+    const shown = rows.slice(0, ex.limit);
+    list.replaceChildren(...shown.map(exploreRow),
+      rows.length > shown.length && h("button", { class: "ghost ex-more", onclick: () => { ex.limit += 200; renderExplore(); }, text: `Show ${Math.min(200, rows.length - shown.length)} more` }));
+  }
+  updateAddButton();
+}
+
+async function addListings(ids) {
+  if (ids.length > 1) {
+    const ok = await confirmBox(`Add ${ids.length} jobs to your board?`,
+      "Each one is read in full and scored against your resume, which uses some of your Claude plan (about the same as adding them one by one).",
+      "Add and score", "Cancel");
+    if (!ok) return;
+  }
+  await runTask("explore/add", { ids });
+  for (const id of ids) ex.picked.delete(id);
+  updateAddButton();
+}
+
+async function adzunaSettings() {
+  const az = await attempt(() => api("adzuna"));
+  if (!az) return;
+  $("az-id").value = "";
+  $("az-key").value = "";
+  $("az-id").placeholder = az.ready ? `saved (ends in ${az.app_id_end})` : "";
+  $("az-key").placeholder = az.ready ? "saved (leave empty to keep)" : "";
+  $("az-limit").value = az.call_limit;
+  $("az-status").textContent = az.ready ? `Used ${az.calls_used} of ${az.call_limit} calls.` : "No key saved yet.";
+  $("az-forget").hidden = !az.ready;
+  $("dlg-adzuna").returnValue = "";
+  $("dlg-adzuna").showModal();
+}
+
+$("dlg-adzuna").addEventListener("close", async () => {
+  const v = $("dlg-adzuna").returnValue;
+  if (v !== "ok" && v !== "forget") return;
+  const body = v === "forget" ? { forget: true } : { app_id: $("az-id").value, app_key: $("az-key").value, call_limit: $("az-limit").value };
+  $("az-key").value = "";
+  const r = await attempt(() => api("adzuna", body));
+  if (r) { toast(v === "forget" ? "Adzuna key removed" : r.ready ? "Adzuna key saved on this Mac" : "Saved"); loadExplore(); }
+});
+
+$("v-board").addEventListener("click", () => showView("board"));
+$("v-explore").addEventListener("click", () => showView("explore"));
+$("ex-refresh").addEventListener("click", () => runTask("explore/refresh", { adzuna: $("ex-az").checked }).then(() => { $("ex-az").checked = false; }));
+$("ex-add").addEventListener("click", () => addListings([...ex.picked]));
+$("ex-az-settings").addEventListener("click", adzunaSettings);
+for (const id of ["ex-q", "ex-remote", "ex-contract", "ex-us", "ex-pay", "ex-hide-board", "ex-hide-co"]) {
+  $(id).addEventListener("input", () => { ex.limit = 200; renderExplore(); });
+}
+
 refresh();
+if (sessionStorage.getItem("jobhunt-view") === "explore") showView("explore");

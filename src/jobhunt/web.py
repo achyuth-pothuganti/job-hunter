@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt import config, fill, resume
+from jobhunt import config, explore, fill, resume
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
@@ -250,6 +250,7 @@ class Board:
         self.app = App(cfg, ask_factory(), scrape=scrape, fetch=fetch, say=lambda _m: None)
         self._lock = threading.RLock()  # the board's own App: one request at a time
         self.tasks = Tasks(self._task_app)
+        self.listings = explore.ListingStore(explore.store_path(cfg))
 
     def _task_app(self) -> tuple[App, ClaudeCLI | None]:
         ask = self._ask_factory()
@@ -258,6 +259,7 @@ class Board:
 
     def close(self) -> None:
         self.app.close()
+        self.listings.close()
 
     # --- routes --------------------------------------------------------------------------
 
@@ -299,6 +301,18 @@ class Board:
                     return self.save_answers(body)
                 case "POST", ["extension"]:
                     return self.show_extension()
+                case "GET", ["explore"]:
+                    return self.explore_state()
+                case "GET", ["explore", listing_id]:
+                    return self.explore_one(listing_id)
+                case "POST", ["explore", "refresh"]:
+                    return self.explore_refresh(body)
+                case "POST", ["explore", "add"]:
+                    return self.explore_add(body)
+                case "GET", ["adzuna"]:
+                    return explore.load_adzuna(self.cfg.root).public()
+                case "POST", ["adzuna"]:
+                    return self.save_adzuna(body)
         raise HttpError(HTTPStatus.NOT_FOUND, "No such action.")
 
     def _job(self, job_id: str) -> Job:
@@ -418,6 +432,86 @@ class Board:
         path = fill.write_extension(self.cfg.root, self.origin, self.token)
         self._reveal(str(path))
         return {"path": str(path)}
+
+    # --- Explore: many listings, filtered by you, scored only when added -----------------
+
+    def explore_state(self) -> dict[str, Any]:
+        on_board = {j.url: j.id for j in self.app.store.list()}
+        rows = self.listings.rows()
+        for r in rows:
+            r["job_id"] = on_board.get(r["url"])
+        az = explore.load_adzuna(self.cfg.root)
+        return {
+            "listings": rows,
+            "last": self.listings.last_refresh(),
+            "sources": explore.SOURCES,
+            "terms": self.cfg.search_terms,
+            "adzuna": az.public(),
+            "adzuna_per_refresh": min(len(self.cfg.search_terms), az.calls_left),
+        }
+
+    def explore_one(self, listing_id: str) -> dict[str, Any]:
+        item = self.listings.get(int(listing_id)) if listing_id.isdigit() else None
+        if item is None:
+            raise HttpError(HTTPStatus.NOT_FOUND, "That listing is gone (refresh Explore).")
+        return {"id": item.id, "url": item.url, "description": item.description[:8000]}
+
+    def explore_refresh(self, body: dict[str, Any]) -> dict[str, Any]:
+        az = explore.load_adzuna(self.cfg.root)
+        use_adzuna = bool(body.get("adzuna")) and az.ready
+        calls = min(len(self.cfg.search_terms), az.calls_left) if use_adzuna else 0
+        if use_adzuna and calls <= 0:
+            raise HttpError(HTTPStatus.CONFLICT, "No Adzuna calls left in your budget.")
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append(
+                "Reading job sources (about a minute). Nothing is scored, so this uses "
+                "no AI." + (f" Adzuna: up to {calls} call(s)." if calls else "")
+            )
+            report = explore.refresh(
+                self.cfg,
+                self.listings,
+                fetch=self._fetch,
+                use_adzuna=use_adzuna,
+                adzuna_calls=calls,
+                say=task.messages.append,
+            )
+            task.messages.append(report.text())
+            task.messages += [f"Note: {e}" for e in report.errors]
+            return {"new": report.new, "explore": True}
+
+        return self._start("Refresh Explore", work)
+
+    def explore_add(self, body: dict[str, Any]) -> dict[str, Any]:
+        raw = body.get("ids")
+        if not isinstance(raw, list) or not raw:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Pick at least one listing.")
+        ids = [int(x) for x in raw if str(x).isdigit()][:MAX_IMPORT]
+        items = [x for x in (self.listings.get(i) for i in ids) if x is not None]
+        if not items:
+            raise HttpError(HTTPStatus.NOT_FOUND, "Those listings are gone (refresh Explore).")
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append(
+                f"Adding {len(items)} job(s): each is read in full and scored against your resume."
+            )
+            result = app.add_listings(
+                items, self._reader_factory(app.ask), pause=min(self.import_pause, 0.5)
+            )
+            task.messages.append(result.text())
+            if result.stopped:
+                task.messages.append(result.stopped)
+            task.messages += [f"Couldn't add {f}" for f in result.failed[:5]]
+            return {"added": result.added, "known": result.known}
+
+        label = "Add 1 job" if len(items) == 1 else f"Add {len(items)} jobs"
+        return self._start(f"{label} from Explore", work)
+
+    def save_adzuna(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return explore.update_adzuna(self.cfg.root, body).public()
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
 
     # --- background work ---------------------------------------------------------------
 

@@ -229,3 +229,34 @@ dialog::backdrop { background: rgba(10, 15, 25, .35); }
 .answers label { display: grid; gap: 3px; font-size: 12.5px; }
 .answers input { width: 100%; box-sizing: border-box; }
 @media (max-width: 700px) { .answers { grid-template-columns: 1fr; } }
+
+/* --- views & Explore --------------------------------------------------------------- */
+.views { display: flex; gap: 2px; background: var(--sunken); border-radius: 9px; padding: 3px; }
+.view { border: 0; background: transparent; padding: 5px 12px; color: var(--muted); font-weight: 600; }
+.view.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.explore { flex: 1; display: flex; gap: 16px; padding: 14px 20px 16px; min-height: 0; }
+.ex-side { flex: 0 0 220px; display: flex; flex-direction: column; gap: 7px; overflow-y: auto; }
+.ex-side h3 { margin: 10px 0 0; }
+.ex-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.ex-days button { padding: 3px 9px; font-size: 12px; border-radius: 99px; }
+.ex-days button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ex-sources { display: flex; flex-direction: column; gap: 5px; }
+.ex-sources .n { margin-left: auto; font-size: 11.5px; }
+.ex-sources .toggle { width: 100%; }
+.ex-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.ex-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 10px; }
+.ex-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ex-list { flex: 1; overflow-y: auto; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); }
+.ex-row { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--line); align-items: start; }
+.ex-row:hover { background: var(--sunken); }
+.ex-row input[type=checkbox] { width: auto; margin: 3px 0 0; }
+.ex-row .t { font-weight: 600; color: var(--text); text-decoration: none; }
+.ex-row .t:hover { color: var(--accent); text-decoration: underline; }
+.ex-row .sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.ex-row .chips { margin-top: 5px; }
+.ex-row .side { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.ex-row .pre { grid-column: 2 / -1; max-height: 300px; margin-top: 4px; }
+.ex-row.on-board { opacity: .6; }
+.ex-empty { padding: 40px 20px; text-align: center; color: var(--muted); }
+.ex-more { display: block; margin: 12px auto; }
+.ex-credit { font-size: 11.5px; margin: 8px 2px 0; }

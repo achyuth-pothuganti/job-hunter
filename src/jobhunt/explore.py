@@ -1,0 +1,749 @@
+"""Explore: a big pool of listings you filter yourself, before anything is scored.
+
+Refreshing pulls listings from free sources (Himalayas, Jobicy, RemoteOK, Remotive, Dice
+search pages, the company career portals in config.yaml) and, if you set it up, Adzuna,
+whose free trial allows only a few calls, so it is used only when you tick it and never
+past the number of calls you allow. Nothing here uses AI: a listing is scored only after
+you click Add, when it goes onto your board like any other job.
+
+Listings live in their own file (~/JobHunt/explore.db) and are forgotten 21 days after a
+refresh last saw them.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+
+from jobhunt.config import Config
+from jobhunt.db import Job, dedupe_key, normalize_url
+from jobhunt.posting import PostingError, fetch_html, html_to_text
+from jobhunt.search import drop_reason, has_job_type, is_remote
+from jobhunt.sources import READERS, dice_search_url
+
+Fetch = Callable[[str], str]
+Say = Callable[[str], None]
+
+KEEP_DAYS = 21
+SOURCES = {
+    "himalayas": "Himalayas",
+    "jobicy": "Jobicy",
+    "remoteok": "Remote OK",
+    "remotive": "Remotive",
+    "dice": "Dice",
+    "portals": "Company career pages",
+    "adzuna": "Adzuna",
+}
+# Broad feeds (every remote job) are narrowed to software roles; searches are kept whole.
+SOFTWARE = re.compile(
+    r"\b(develop(er|ment)|engineer(ing)?|programmer|architect|devops|sre|full[\s-]?stack|"
+    r"back[\s-]?end|front[\s-]?end|software|python|django|java|react|node|cloud|data|"
+    r"platform|api|web)\b",
+    re.IGNORECASE,
+)
+US_OK = re.compile(
+    r"\b(us|u\.s\.|usa|united states|america|americas|north america|anywhere|worldwide|"
+    r"global|remote)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(slots=True)
+class Listing:
+    url: str
+    source: str
+    title: str
+    company: str = ""
+    location: str = ""
+    remote: bool | None = None
+    job_type: str = ""
+    salary: str = ""
+    posted: str = ""  # YYYY-MM-DD
+    description: str = ""
+    search: str = ""
+    id: int | None = None
+    contract: bool = False
+    us_ok: bool = True
+    found: str = ""
+    seen: str = ""
+
+    def as_job(self) -> Job:
+        return Job(
+            url=self.url,
+            title=self.title,
+            company=self.company or None,
+            location=self.location or None,
+            site=SOURCES.get(self.source, self.source),
+            remote=self.remote,
+            job_type=self.job_type or None,
+            salary=self.salary or None,
+            date_posted=self.posted or None,
+            description=self.description or None,
+            search=f"Explore ({SOURCES.get(self.source, self.source)})",
+        )
+
+
+def _finish(item: Listing) -> Listing:
+    """Work out the flags the filters use."""
+    job = item.as_job()
+    if item.remote is None:
+        item.remote = is_remote(job)
+    item.contract = has_job_type(job, "contract")
+    loc = item.location.strip()
+    item.us_ok = not loc or bool(US_OK.search(loc))
+    item.title = " ".join(item.title.split())[:200]
+    item.company = " ".join(item.company.split())[:120]
+    item.location = " ".join(loc.split())[:160]
+    return item
+
+
+def _plain(text: str) -> str:
+    """Text with any HTML tags removed (Adzuna marks matched words with <strong>)."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
+
+
+def _day(value: Any) -> str:
+    if value in (None, ""):
+        return ""
+    if isinstance(value, (int, float)):
+        secs = value / 1000 if value > 10**11 else value
+        return datetime.fromtimestamp(secs, UTC).date().isoformat()
+    return str(value)[:10]
+
+
+def _pay(lo: Any, hi: Any, period: str = "", currency: str = "USD") -> str:
+    nums = [float(v) for v in (lo, hi) if isinstance(v, (int, float)) and v]
+    if not nums:
+        return ""
+    sign = "$" if (currency or "USD") == "USD" else f"{currency} "
+    text = "-".join(dict.fromkeys(f"{sign}{n:,.0f}" for n in nums))
+    return f"{text} {period}".strip()
+
+
+def _places(value: Any) -> str:
+    if isinstance(value, list):
+        names = [str(v) for v in value if v]
+        if len(names) > 4:
+            us = " (incl. United States)" if "United States" in names else ""
+            return f"{len(names)} countries{us}"
+        return ", ".join(names)
+    return str(value or "")
+
+
+# --- the free sources ------------------------------------------------------------------
+
+
+def himalayas(cfg: Config, fetch: Fetch, pages: int = 3) -> list[Listing]:
+    kind = {"contract": "Contractor", "fulltime": "Full Time", "parttime": "Part Time"}
+    out = []
+    for term in cfg.search_terms:
+        for page in range(1, pages + 1):
+            params = {"q": term, "country": "US", "page": page}
+            if cfg.job_type in kind:
+                params["employment_type"] = kind[cfg.job_type]
+            data = json.loads(fetch("https://himalayas.app/jobs/api/search?" + urlencode(params)))
+            jobs = data.get("jobs") or []
+            for j in jobs:
+                out.append(
+                    Listing(
+                        url=str(j.get("applicationLink") or j.get("guid") or ""),
+                        source="himalayas",
+                        title=str(j.get("title") or ""),
+                        company=str(j.get("companyName") or ""),
+                        location=_places(j.get("locationRestrictions")) or "Anywhere",
+                        remote=True,
+                        job_type=str(j.get("employmentType") or "").replace(
+                            "Contractor", "contract"
+                        ),
+                        salary=_pay(
+                            j.get("minSalary"),
+                            j.get("maxSalary"),
+                            str(j.get("salaryPeriod") or ""),
+                            str(j.get("currency") or "USD"),
+                        ),
+                        posted=_day(j.get("pubDate")),
+                        description=html_to_text(str(j.get("description") or "")),
+                        search=term,
+                    )
+                )
+            if len(jobs) < 20:
+                break
+    return out
+
+
+def jobicy(cfg: Config, fetch: Fetch) -> list[Listing]:
+    data = json.loads(fetch("https://jobicy.com/api/v2/remote-jobs?count=100&geo=usa&industry=dev"))
+    out = []
+    for j in data.get("jobs") or []:
+        kinds = j.get("jobType") or []
+        out.append(
+            Listing(
+                url=str(j.get("url") or ""),
+                source="jobicy",
+                title=str(j.get("jobTitle") or ""),
+                company=str(j.get("companyName") or ""),
+                location=str(j.get("jobGeo") or ""),
+                remote=True,
+                job_type=", ".join(str(k) for k in kinds),
+                salary=_pay(
+                    j.get("salaryMin"),
+                    j.get("salaryMax"),
+                    str(j.get("salaryPeriod") or ""),
+                    str(j.get("salaryCurrency") or "USD"),
+                ),
+                posted=_day(j.get("pubDate")),
+                description=html_to_text(str(j.get("jobDescription") or "")),
+            )
+        )
+    return out
+
+
+def remoteok(cfg: Config, fetch: Fetch) -> list[Listing]:
+    data = json.loads(fetch("https://remoteok.com/api"))
+    out = []
+    for j in data:
+        if not isinstance(j, dict) or not j.get("position"):
+            continue  # the first entry is their terms of use
+        tags = " ".join(str(t) for t in j.get("tags") or [])
+        out.append(
+            Listing(
+                url=str(j.get("url") or ""),
+                source="remoteok",
+                title=str(j.get("position") or ""),
+                company=str(j.get("company") or ""),
+                location=str(j.get("location") or ""),
+                remote=True,
+                job_type="contract" if re.search(r"\bcontract", tags, re.I) else "",
+                salary=_pay(j.get("salary_min"), j.get("salary_max"), "yearly"),
+                posted=_day(j.get("date")),
+                description=html_to_text(str(j.get("description") or "")),
+            )
+        )
+    return out
+
+
+def remotive(cfg: Config, fetch: Fetch) -> list[Listing]:
+    data = json.loads(fetch("https://remotive.com/api/remote-jobs?category=software-dev"))
+    out = []
+    for j in data.get("jobs") or []:
+        out.append(
+            Listing(
+                url=str(j.get("url") or ""),
+                source="remotive",
+                title=str(j.get("title") or ""),
+                company=str(j.get("company_name") or ""),
+                location=str(j.get("candidate_required_location") or ""),
+                remote=True,
+                job_type=str(j.get("job_type") or "").replace("_", ""),
+                salary=str(j.get("salary") or ""),
+                posted=_day(j.get("publication_date")),
+                description=html_to_text(str(j.get("description") or "")),
+            )
+        )
+    return out
+
+
+_AGO = re.compile(r"^(\d+)\+?\s*([mhdw])\s*ago$", re.I)
+_PAY = re.compile(r"(\$|\d+\s*[-\u2013]\s*\d+|\d{2,}|depends on experience|doe)", re.I)
+_DICE_TYPES = re.compile(r"^(contract|full[\s-]?time|part[\s-]?time|third party|temporary)$", re.I)
+
+
+def _ago(text: str, today: date) -> str:
+    t = text.strip().lower()
+    if t in ("today", "just now", "new"):
+        return today.isoformat()
+    if t == "yesterday":
+        return (today - timedelta(days=1)).isoformat()
+    m = _AGO.match(t)
+    if not m:
+        return ""
+    n, unit = int(m.group(1)), m.group(2).lower()
+    days = {"m": 0, "h": 0, "d": n, "w": 7 * n}[unit]
+    return (today - timedelta(days=days)).isoformat()
+
+
+def dice_cards(html: str, term: str = "", today: date | None = None) -> list[Listing]:
+    """The job cards on a Dice search page: title, company, place, age, type, pay."""
+    from bs4 import BeautifulSoup
+
+    today = today or date.today()
+    out = []
+    for card in BeautifulSoup(html, "html.parser").select("[data-testid=job-card]"):
+        link = card.select_one('a[href*="/job-detail/"]')
+        if link is None:
+            continue
+        url = urljoin("https://www.dice.com/", str(link.get("href"))).split("?")[0]
+        label = str(link.get("aria-label") or "")
+        title = re.sub(r"^View Details for\s+|\s*\([0-9a-f]{20,}\)$", "", label).strip()
+        company = ""
+        for a in card.select('a[href*="companyname="]'):
+            company = parse_qs(urlsplit(str(a.get("href"))).query).get("companyname", [""])[0]
+        sep = "\u2063"  # titles may contain "|" themselves
+        parts = [p for p in card.get_text(sep, strip=True).split(sep) if p.strip() not in ("•",)]
+        title = title or (parts[0] if parts else "")
+
+        def same(a: str, b: str) -> bool:
+            return " ".join(a.split()).lower() == " ".join(b.split()).lower()
+
+        rest = [p for p in parts if not any(same(p, x) for x in (title, company, "Easy Apply"))]
+        if not company and len(rest) > 1 and not _ago(rest[1], today):
+            company = rest.pop(0)  # no company link on this card: the name comes first
+        location = rest[0] if rest else ""
+        posted, kinds, pay, summary = "", [], "", ""
+        for p in rest[1:]:
+            if not posted and _ago(p, today):
+                posted = _ago(p, today)
+            elif all(_DICE_TYPES.match(k.strip()) for k in p.split(",")):
+                kinds.append(p)
+            elif len(p) > 100:
+                summary = summary or p  # a teaser of the description
+            elif not pay and _PAY.search(p) and not _AGO.match(p):
+                pay = p
+        out.append(
+            Listing(
+                url=url,
+                source="dice",
+                title=title,
+                company=company,
+                location=location,
+                remote=True if location.lower().startswith("remote") else None,
+                job_type=", ".join(kinds),
+                salary=pay,
+                posted=posted,
+                description=summary,
+                search=term,
+            )
+        )
+    return out
+
+
+def dice(cfg: Config, fetch: Fetch, pages: int = 3) -> list[Listing]:
+    out = []
+    for term in cfg.search_terms:
+        for page in range(1, pages + 1):
+            cards = dice_cards(fetch(f"{dice_search_url(term, cfg)}&page={page}"), term)
+            out += cards
+            if len(cards) < 20:
+                break
+            time.sleep(0.5)
+    return out
+
+
+def portals(cfg: Config, fetch: Fetch) -> list[Listing]:
+    out = []
+    for entry in cfg.companies:
+        portal, slug = entry.split(":", 1)
+        for job in READERS[portal](slug, fetch):
+            out.append(
+                Listing(
+                    url=job.url,
+                    source="portals",
+                    title=job.title,
+                    company=job.company or slug,
+                    location=job.location or "",
+                    remote=job.remote,
+                    job_type=job.job_type or "",
+                    salary=job.salary or "",
+                    posted=job.date_posted or "",
+                    description=job.description or "",
+                )
+            )
+    return out
+
+
+FREE: dict[str, Callable[[Config, Fetch], list[Listing]]] = {
+    "himalayas": himalayas,
+    "jobicy": jobicy,
+    "remoteok": remoteok,
+    "remotive": remotive,
+    "dice": dice,
+    "portals": portals,
+}
+BROAD = {"jobicy", "remoteok", "remotive", "portals"}
+
+
+# --- Adzuna: your own key, a strict call budget ----------------------------------------
+
+
+@dataclass(slots=True)
+class AdzunaSettings:
+    app_id: str = ""
+    app_key: str = ""
+    call_limit: int = 25  # the free trial's total; raise it if you subscribe
+    calls_used: int = 0
+    log: list[str] = field(default_factory=list)
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.app_id and self.app_key)
+
+    @property
+    def calls_left(self) -> int:
+        return max(0, self.call_limit - self.calls_used)
+
+    def public(self) -> dict[str, Any]:
+        """What the board may show: never the key itself."""
+        return {
+            "ready": self.ready,
+            "app_id_end": self.app_id[-4:] if self.app_id else "",
+            "call_limit": self.call_limit,
+            "calls_used": self.calls_used,
+            "calls_left": self.calls_left,
+        }
+
+
+def adzuna_path(root: Path) -> Path:
+    return root / "adzuna.json"
+
+
+_ADZUNA_LOCK = threading.Lock()
+
+
+def load_adzuna(root: Path) -> AdzunaSettings:
+    try:
+        raw = json.loads(adzuna_path(root).read_text())
+    except (OSError, ValueError):
+        return AdzunaSettings()
+    return AdzunaSettings(
+        app_id=str(raw.get("app_id") or ""),
+        app_key=str(raw.get("app_key") or ""),
+        call_limit=int(raw.get("call_limit") or 25),
+        calls_used=int(raw.get("calls_used") or 0),
+        log=[str(x) for x in raw.get("log") or []][-50:],
+    )
+
+
+def save_adzuna(root: Path, s: AdzunaSettings) -> None:
+    path = adzuna_path(root)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(asdict(s), f, indent=2)
+    tmp.replace(path)
+
+
+def update_adzuna(root: Path, values: dict[str, Any]) -> AdzunaSettings:
+    """Save what you typed on the board. An empty key box keeps the saved key."""
+    with _ADZUNA_LOCK:
+        s = load_adzuna(root)
+        app_id = str(values.get("app_id") or "").strip()
+        app_key = str(values.get("app_key") or "").strip()
+        for value, name in ((app_id, "App ID"), (app_key, "App Key")):
+            if value and not re.fullmatch(r"[A-Za-z0-9]{4,64}", value):
+                raise ValueError(f"That {name} doesn't look right: letters and digits only.")
+        if values.get("forget"):
+            s.app_id = s.app_key = ""
+        if app_id:
+            s.app_id = app_id
+        if app_key:
+            s.app_key = app_key
+        if values.get("call_limit") not in (None, ""):
+            limit = int(values["call_limit"])
+            if not 0 <= limit <= 100_000:
+                raise ValueError("The call limit must be between 0 and 100000.")
+            s.call_limit = limit
+        save_adzuna(root, s)
+        return s
+
+
+def _take_call(root: Path) -> AdzunaSettings | None:
+    """Count one call before making it; None when the budget is spent."""
+    with _ADZUNA_LOCK:
+        s = load_adzuna(root)
+        if not s.ready or s.calls_left <= 0:
+            return None
+        s.calls_used += 1
+        save_adzuna(root, s)
+        return s
+
+
+def adzuna_url(s: AdzunaSettings, term: str, cfg: Config) -> str:
+    params: dict[str, Any] = {
+        "app_id": s.app_id,
+        "app_key": s.app_key,
+        "results_per_page": 50,
+        "what": f"{term} remote" if cfg.remote_only else term,
+        "sort_by": "date",
+        "max_days_old": max(1, (cfg.hours_old or 24 * 14) // 24),
+        "content-type": "application/json",
+    }
+    if cfg.job_type == "contract":
+        params["contract"] = 1
+    elif cfg.job_type == "fulltime":
+        params["full_time"] = 1
+    return "https://api.adzuna.com/v1/api/jobs/us/search/1?" + urlencode(params)
+
+
+def adzuna(
+    cfg: Config, fetch: Fetch, *, max_calls: int, say: Say = lambda _m: None
+) -> tuple[list[Listing], int]:
+    """One call per search term, never past your budget. Returns (listings, calls made)."""
+    out: list[Listing] = []
+    made = 0
+    for term in cfg.search_terms[:max_calls]:
+        s = _take_call(cfg.root)
+        if s is None:
+            say("Adzuna: no calls left in the budget you set.")
+            break
+        made += 1
+        try:
+            data = json.loads(fetch(adzuna_url(s, term, cfg)))
+        except PostingError as exc:
+            msg = str(exc).replace(s.app_key, "…").replace(s.app_id, "…")
+            if "401" in msg or "403" in msg:
+                msg = "Adzuna refused the App ID / Key (is the account activated?)"
+            raise PostingError(msg) from None
+        for j in data.get("results") or []:
+            loc = (j.get("location") or {}).get("display_name") or ""
+            out.append(
+                Listing(
+                    url=str(j.get("redirect_url") or ""),
+                    source="adzuna",
+                    title=_plain(str(j.get("title") or "")),
+                    company=str((j.get("company") or {}).get("display_name") or ""),
+                    location=str(loc),
+                    job_type=str(j.get("contract_type") or ""),
+                    salary=_pay(j.get("salary_min"), j.get("salary_max"), "yearly"),
+                    posted=_day(j.get("created")),
+                    description=_plain(str(j.get("description") or "")),
+                    search=term,
+                )
+            )
+    return out, made
+
+
+# --- the store -------------------------------------------------------------------------
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS listings (
+    id          INTEGER PRIMARY KEY,
+    url         TEXT NOT NULL UNIQUE,
+    dedupe_key  TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    company     TEXT NOT NULL DEFAULT '',
+    location    TEXT NOT NULL DEFAULT '',
+    remote      INTEGER,
+    contract    INTEGER NOT NULL DEFAULT 0,
+    us_ok       INTEGER NOT NULL DEFAULT 1,
+    job_type    TEXT NOT NULL DEFAULT '',
+    salary      TEXT NOT NULL DEFAULT '',
+    posted      TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    search      TEXT NOT NULL DEFAULT '',
+    found       TEXT NOT NULL,
+    seen        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS listings_key ON listings (dedupe_key);
+CREATE TABLE IF NOT EXISTS refreshes (
+    at      TEXT NOT NULL,
+    summary TEXT NOT NULL
+);
+"""
+COLUMNS = (
+    "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
+    "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
+)  # fmt: skip
+
+
+class ListingStore:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def save(self, items: Iterable[Listing], today: str | None = None) -> tuple[int, int]:
+        """Store a refresh. Returns (new, already known). The same job seen on two sites
+        (same company and title) is kept once, from whichever site listed it first."""
+        today = today or date.today().isoformat()
+        new = known = 0
+        with self._lock, self._conn as c:
+            for item in items:
+                url = normalize_url(item.url)
+                key = dedupe_key(item.company, item.title)
+                row = c.execute("SELECT id FROM listings WHERE url = ?", (url,)).fetchone()
+                if row is None and item.company:
+                    row = c.execute(
+                        "SELECT id FROM listings WHERE dedupe_key = ?", (key,)
+                    ).fetchone()
+                if row is not None:
+                    c.execute(
+                        "UPDATE listings SET seen = ?, posted = CASE WHEN ? != '' THEN ? "
+                        "ELSE posted END WHERE id = ?",
+                        (today, item.posted, item.posted, row["id"]),
+                    )
+                    known += 1
+                    continue
+                values = {
+                    **{k: getattr(item, k) for k in COLUMNS if hasattr(item, k)},
+                    "url": url,
+                    "dedupe_key": key,
+                    "remote": None if item.remote is None else int(item.remote),
+                    "contract": int(item.contract),
+                    "us_ok": int(item.us_ok),
+                    "description": item.description[:60_000],
+                    "found": today,
+                    "seen": today,
+                }
+                c.execute(
+                    f"INSERT INTO listings ({', '.join(COLUMNS)}) "
+                    f"VALUES ({', '.join('?' * len(COLUMNS))})",
+                    [values[k] for k in COLUMNS],
+                )
+                new += 1
+            oldest = (date.fromisoformat(today) - timedelta(days=KEEP_DAYS)).isoformat()
+            c.execute("DELETE FROM listings WHERE seen < ?", (oldest,))
+        return new, known
+
+    def log_refresh(self, summary: str) -> None:
+        with self._lock, self._conn as c:
+            c.execute(
+                "INSERT INTO refreshes VALUES (?, ?)",
+                (datetime.now().isoformat(timespec="seconds"), summary),
+            )
+
+    def last_refresh(self) -> dict[str, str] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT at, summary FROM refreshes ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row else None
+
+    def rows(self) -> list[dict[str, Any]]:
+        """Everything except descriptions, for the page to filter instantly."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, url, source, title, company, location, remote, contract, us_ok, "
+                "job_type, salary, posted, search, found, length(description) AS text_len "
+                "FROM listings ORDER BY COALESCE(NULLIF(posted, ''), found) DESC, id DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get(self, listing_id: int) -> Listing | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM listings WHERE id = ?", (listing_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        data = dict(row)
+        data.pop("dedupe_key")
+        data["remote"] = None if data["remote"] is None else bool(data["remote"])
+        data["contract"] = bool(data["contract"])
+        data["us_ok"] = bool(data["us_ok"])
+        return Listing(**data)
+
+
+def store_path(cfg: Config) -> Path:
+    return cfg.root / "explore.db"
+
+
+# --- a refresh -------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class RefreshReport:
+    per_source: dict[str, int] = field(default_factory=dict)
+    new: int = 0
+    known: int = 0
+    hidden: int = 0
+    adzuna_calls: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    def text(self) -> str:
+        got = ", ".join(f"{SOURCES[s]} {n}" for s, n in self.per_source.items())
+        parts = [
+            f"{self.new} new listings ({self.known} duplicates or seen before)",
+            f"from {got or 'none'}",
+        ]
+        if self.hidden:
+            parts.append(f"{self.hidden} hidden by your title/company rules")
+        if self.adzuna_calls:
+            parts.append(f"{self.adzuna_calls} Adzuna call(s) used")
+        return "; ".join(parts) + "."
+
+
+def _fetch_big(url: str) -> str:
+    return fetch_html(url, limit=30_000_000)
+
+
+def refresh(
+    cfg: Config,
+    store: ListingStore,
+    *,
+    fetch: Fetch | None = None,
+    use_adzuna: bool = False,
+    adzuna_calls: int = 0,
+    sources: Iterable[str] | None = None,
+    say: Say = lambda _m: None,
+) -> RefreshReport:
+    fetch = fetch or _fetch_big
+    report = RefreshReport()
+    wanted = list(sources) if sources is not None else list(FREE)
+    batches: list[tuple[str, list[Listing]]] = []
+    for name in wanted:
+        if name not in FREE or (name == "portals" and not cfg.companies):
+            continue
+        say(f"Reading {SOURCES[name]}...")
+        try:
+            batches.append((name, FREE[name](cfg, fetch)))
+        except (PostingError, ValueError, KeyError) as exc:
+            report.errors.append(f"{SOURCES[name]}: {exc}")
+    if use_adzuna and adzuna_calls > 0:
+        say("Reading Adzuna...")
+        try:
+            got, made = adzuna(cfg, fetch, max_calls=adzuna_calls, say=say)
+            batches.append(("adzuna", got))
+            report.adzuna_calls = made
+        except (PostingError, ValueError) as exc:
+            report.errors.append(f"Adzuna: {exc}")
+    keep: list[Listing] = []
+    rules = _rules_only(cfg)
+    for name, items in batches:
+        count = 0
+        for item in items:
+            if not item.url.startswith(("https://", "http://")) or not item.title:
+                continue
+            if name in BROAD and not SOFTWARE.search(item.title):
+                continue
+            item = _finish(item)
+            # Your title words and companies to avoid still apply; remote/contract don't:
+            # those are filters you click on the page.
+            reason = drop_without_description(drop_reason(item.as_job(), None, rules))
+            if reason:
+                report.hidden += 1
+                continue
+            keep.append(item)
+            count += 1
+        report.per_source[name] = count
+    report.new, report.known = store.save(keep)
+    store.log_refresh(report.text())
+    return report
+
+
+def _rules_only(cfg: Config) -> Config:
+    """Your title/company exclusions only (descriptions may be missing here)."""
+    from dataclasses import replace
+
+    return replace(cfg, remote_only=False, job_type="", min_salary=0)
+
+
+def drop_without_description(reason: str | None) -> str | None:
+    return None if reason == "no description" else reason

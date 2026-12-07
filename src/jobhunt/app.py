@@ -14,6 +14,7 @@ from typing import Any
 from jobhunt import ats, resume, scoring, sheet
 from jobhunt.config import Config
 from jobhunt.db import Job, JobStore
+from jobhunt.explore import Listing
 from jobhunt.llm import Ask, LLMError
 from jobhunt.posting import PostingError, Reader, canonical_url
 from jobhunt.search import Scraper, SearchReport, drop_reason, find_jobs
@@ -62,6 +63,7 @@ class ImportSummary:
 
 WORKPLACE = re.compile(r"\((remote|hybrid|on-?site)\)", re.IGNORECASE)
 MAX_IMPORT = 100
+FULL_TEXT = 1500  # shorter than this, a listing's text is only a teaser
 
 
 class App:
@@ -267,6 +269,57 @@ class App:
                 added, new = self.add(job)
             except LLMError as exc:
                 out.failed.append(f"{url}: scoring failed ({exc})")
+                continue
+            if new and added.id is not None:
+                out.added.append(added.id)
+            else:
+                out.known += 1
+        return out
+
+    def add_listings(
+        self, listings: list[Listing], reader: Reader, *, pause: float = 0.5
+    ) -> ImportSummary:
+        """Jobs you picked on the Explore page. You chose them, so your remote/contract
+        rules don't drop them. A listing with only a teaser (Dice cards, Adzuna) is read in
+        full from its page first, so scoring sees the whole description."""
+        out = ImportSummary(total=len(listings))
+        for n, item in enumerate(listings, start=1):
+            if self.store.has_url(item.url):
+                out.known += 1
+                continue
+            job = item.as_job()
+            if len(item.description) < FULL_TEXT:
+                if n > 1:
+                    time.sleep(pause)
+                self.say(f"Reading {n}/{out.total}: {item.title}")
+                try:
+                    page = reader.from_url(item.url)
+                except PostingError as exc:
+                    if "429" in str(exc):
+                        out.stopped = (
+                            f"The site asked us to slow down. Stopped after {n - 1} of "
+                            f"{out.total}; add the rest again in a few minutes."
+                        )
+                        break
+                    if len(item.description) < 200:
+                        out.failed.append(f"{item.title}: {exc}")
+                        continue
+                    self.say(f"Couldn't read the full page ({exc}); using the summary.")
+                else:
+                    job.description = page.description or job.description
+                    job.company = job.company or page.company
+                    job.location = job.location or page.location
+                    job.salary = job.salary or page.salary
+                    job.job_type = job.job_type or page.job_type
+                    job.date_posted = job.date_posted or page.date_posted
+                    job.url_direct = page.url_direct
+                    if job.remote is None:
+                        job.remote = page.remote
+            self.say(f"Scoring {n}/{out.total}: {item.title}")
+            try:
+                added, new = self.add(job)
+            except LLMError as exc:
+                out.failed.append(f"{item.title}: scoring failed ({exc})")
                 continue
             if new and added.id is not None:
                 out.added.append(added.id)

@@ -17,7 +17,11 @@
         <div class="who" id="who"></div>
       </div>
     </div>
-    <div class="filters">
+    <nav class="views" aria-label="View">
+      <button class="view on" id="v-board" aria-pressed="true">My board</button>
+      <button class="view" id="v-explore" aria-pressed="false">Explore</button>
+    </nav>
+    <div class="filters" id="board-filters">
       <input id="q" type="search" placeholder="Filter your jobs: title, company…" aria-label="Search jobs">
       <label class="toggle"><input type="checkbox" id="f-remote"> Remote</label>
       <label class="toggle"><input type="checkbox" id="f-contract"> Contract</label>
@@ -35,6 +39,39 @@
   <div class="task" id="task" hidden></div>
 
   <main class="board" id="board" aria-label="Job board"></main>
+
+  <main class="explore" id="explore" aria-label="Explore listings" hidden>
+    <aside class="ex-side" aria-label="Filters">
+      <input id="ex-q" type="search" placeholder="Search: python django aws…" aria-label="Search listings">
+      <h3>Show only</h3>
+      <label class="toggle"><input type="checkbox" id="ex-remote" checked> Remote</label>
+      <label class="toggle"><input type="checkbox" id="ex-contract" checked> Contract</label>
+      <label class="toggle"><input type="checkbox" id="ex-us" checked> Open to US</label>
+      <label class="toggle"><input type="checkbox" id="ex-pay"> Pay listed</label>
+      <label class="toggle"><input type="checkbox" id="ex-hide-board" checked> Hide jobs on my board</label>
+      <h3>Posted</h3>
+      <div class="ex-days" id="ex-days"></div>
+      <h3>Sources</h3>
+      <div id="ex-sources" class="ex-sources"></div>
+      <h3>Hide companies</h3>
+      <input id="ex-hide-co" type="text" placeholder="e.g. Turing, EPAM" aria-label="Companies to hide">
+    </aside>
+    <section class="ex-main">
+      <div class="ex-bar">
+        <div><b id="ex-count"></b> <span class="muted" id="ex-last"></span></div>
+        <div class="ex-actions">
+          <label class="toggle" id="ex-az-wrap"><input type="checkbox" id="ex-az"> <span id="ex-az-text">Use Adzuna</span></label>
+          <button class="ghost" id="ex-az-settings">Adzuna key…</button>
+          <button class="secondary" id="ex-refresh">Refresh listings</button>
+          <button class="primary" id="ex-add" disabled>Add selected</button>
+        </div>
+      </div>
+      <div class="ex-list" id="ex-list"></div>
+      <p class="muted ex-credit">Listings from Himalayas, Jobicy, Remote OK, Remotive, Dice and your
+        company career pages; <a href="https://www.adzuna.com" target="_blank" rel="noopener">Jobs by Adzuna</a>.
+        Each title links to the original posting. Browsing uses no AI: a job is scored only when you add it.</p>
+    </section>
+  </main>
 
   <aside class="drawer" id="drawer" aria-label="Job details" hidden></aside>
   <div class="scrim" id="scrim" hidden></div>
@@ -79,6 +116,26 @@
       <div class="dlg-actions">
         <button value="cancel" class="ghost" id="confirm-no">Cancel</button>
         <button value="ok" class="primary" id="confirm-yes">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-adzuna">
+    <form method="dialog" class="dlg">
+      <h2>Adzuna key</h2>
+      <p class="muted">From developer.adzuna.com → Dashboard → API Access Details. Saved only on
+        this Mac (in your JobHunt folder, readable only by you). The key is never shown again.</p>
+      <label>App ID <input id="az-id" autocomplete="off" spellcheck="false"></label>
+      <label>App Key <input id="az-key" type="password" autocomplete="off" spellcheck="false"></label>
+      <label>Calls allowed in total <input id="az-limit" type="number" min="0" max="100000"></label>
+      <p class="muted" id="az-status"></p>
+      <p class="muted">The free trial gives 25 calls. Each refresh with Adzuna ticked uses one call
+        per search term (50 jobs each) and stops at the number above. Raise it only if you
+        subscribe.</p>
+      <div class="dlg-actions">
+        <button value="forget" class="ghost" id="az-forget">Forget key</button>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="ok" class="primary">Save</button>
       </div>
     </form>
   </dialog>
