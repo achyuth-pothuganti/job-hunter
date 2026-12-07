@@ -9,6 +9,7 @@ tailoring) runs one task at a time in the background; the page polls its progres
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -208,6 +209,23 @@ def settings(cfg: config.Config) -> dict[str, Any]:
 # --- the server ------------------------------------------------------------------------
 
 
+def _board_key(root: Path) -> str:
+    """The page's API key. Kept in a file (readable only by you) so a tab you
+    already have open keeps working after the board restarts."""
+    path = root / ".board-key"
+    try:
+        key = path.read_text().strip()
+        if len(key) >= 32:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_urlsafe(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key)
+    return key
+
+
 class Board:
     def __init__(
         self,
@@ -219,7 +237,7 @@ class Board:
         scrape: Scraper | None = None,
     ) -> None:
         self.cfg = cfg
-        self.token = secrets.token_urlsafe(32)
+        self.token = _board_key(cfg.root)
         self._ask_factory = ask_factory
         self._reader_factory = reader_factory
         self._reveal = reveal or _reveal_in_finder

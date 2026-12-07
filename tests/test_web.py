@@ -249,3 +249,16 @@ def test_board_script_parses() -> None:
     script = Path(__file__).parent.parent / "src" / "jobhunt" / "static" / "app.js"
     result = subprocess.run([node, "--check", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_key_survives_a_restart(home: Path, master: dict[str, Any]) -> None:
+    (home / "resume" / "resume.json").write_text(json.dumps(master))
+    cfg = config.load(home)
+    first = Board(cfg, Ask, scrape=scrape_rows)
+    second = Board(cfg, Ask, scrape=scrape_rows)
+    try:
+        assert first.token == second.token and len(first.token) >= 32
+        assert (home / ".board-key").stat().st_mode & 0o077 == 0  # only you can read it
+    finally:
+        first.close()
+        second.close()

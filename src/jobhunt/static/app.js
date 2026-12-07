@@ -45,6 +45,13 @@ async function api(path, body) {
   }
   const res = await fetch(`/api/${path}`, opts);
   const data = await res.json().catch(() => ({}));
+  if (res.status === 403 && !sessionStorage.getItem("jobhunt-reloaded")) {
+    // The board was restarted with a new key: reload once to pick it up.
+    sessionStorage.setItem("jobhunt-reloaded", "1");
+    location.reload();
+    return new Promise(() => {});
+  }
+  if (res.ok) sessionStorage.removeItem("jobhunt-reloaded");
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
