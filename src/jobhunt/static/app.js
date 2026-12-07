@@ -132,6 +132,7 @@ function renderTask() {
     t.state === "running" ? h("div", { class: "spinner" }) : h("span", { text: t.state === "done" ? "✓" : "!" }),
     h("div", {}, h("b", { text: t.label }), h("div", { class: "muted", text: t.state === "running" ? "working…" : `${t.state}${cost}` })),
     msgs,
+    t.state === "error" && t.label === "Add a job" && lastAdd.link && h("button", { class: "secondary small", onclick: () => openAdd(lastAdd.link, "", "Paste the job description below (open the job, select all of its description, copy), then press Add and score."), text: "Paste description" }),
     t.state !== "running" && h("button", { class: "ghost small", onclick: () => { box.hidden = true; state.task = null; }, text: "Dismiss" }),
   );
   msgs.scrollTop = msgs.scrollHeight;
@@ -415,6 +416,7 @@ async function showResume() {
 }
 
 // --- wiring --------------------------------------------------------------------------
+let lastAdd = { link: "" }; // so a failed add can be retried with the description
 let sentHints = new Map(); // job link -> its card's text, when sent from a results page
 
 function openAdd(link = "", text = "", from = "") {
@@ -520,6 +522,7 @@ $("dlg-add").addEventListener("close", () => {
     runTask("add", { links: many.map((url) => ({ url, hint: sentHints.get(url) || "" })), source: $("add-from").textContent.startsWith("Found") ? "pasted links" : "sent from a page" });
     return;
   }
+  lastAdd = { link };
   runTask("add", { link, text });
 });
 $("btn-run").addEventListener("click", async () => {

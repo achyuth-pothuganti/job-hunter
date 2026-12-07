@@ -410,8 +410,15 @@ class Board:
                     posting = reader.from_url(link)
                 except PostingError as exc:
                     if not text:
+                        site = urlsplit(link).netloc.removeprefix("www.") or "the site"
+                        busy = "429" in str(exc)
                         raise PostingError(
-                            f"Couldn't read that page ({exc}). Open it, copy the whole job "
+                            (
+                                f"{site} is limiting automatic reads right now (too many "
+                                "requests). " if busy else f"Couldn't read that page ({exc}). "
+                            )
+                            + "Easiest: open the job and click the Send to Job Hunter button "
+                            "there (it sends the description too). Or copy the job "
                             "description and paste it in the box with the link."
                         ) from exc
                     task.messages.append(f"Couldn't read the page ({exc}); using your text.")
