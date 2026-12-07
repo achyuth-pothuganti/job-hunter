@@ -5,7 +5,7 @@ checks it the way an ATS would, and tracks every application in a spreadsheet.
 **You press Submit**: nothing is ever sent for you.
 
 ```
-jobhunt run   →  search Indeed/Glassdoor/Dice + company career pages  →  drop bad fits  →  Claude scores each job 0-100
+jobhunt run   →  search Indeed/LinkedIn/Dice + company career pages  →  drop bad fits  →  Claude scores each job 0-100
               →  tailors your resume for the best ones  →  ATS keyword check  →  Job Tracker.xlsx
 jobhunt apply 12  →  opens the job page + your tailored resume  →  you submit  →  marked "applied" with today's date
 ```
@@ -77,8 +77,11 @@ Interviewing → Offer** (and Closed). Drag a card to change its status. Click o
 ### Explore (many listings, you filter)
 
 Click **Explore** at the top. **Refresh listings** pulls listings for your search terms from
-Himalayas, Jobicy, Remote OK, Remotive, Dice and company career pages (a few minutes, no AI,
-kept in `~/JobHunt/explore.db` for 21 days). Everything found is kept: no filter is on until
+Himalayas, Jobicy, Remote OK, Remotive, Dice, Indeed and company career pages (a few
+minutes, no AI, kept in `~/JobHunt/explore.db` for 21 days). Untick **Indeed** to skip it;
+tick **Include LinkedIn (slower, may be rate-limited)** to add LinkedIn to that one refresh
+(see Limits). When Indeed gives the company's own apply link, it becomes the job's apply
+link, and if it points at a hiring system that company's career page is watched too. Everything found is kept: no filter is on until
 you pick one, and search, filters and sorting run on this Mac's database, 50 listings at a
 time, so it stays quick with tens of thousands of listings.
 
@@ -132,6 +135,12 @@ again after a pause, then left alone until the next run. A 429 never counts as "
   If Common Crawl's index server is down, the same index is read from its public file
   server instead (small byte-range reads of the index files). Lever doesn't let crawlers
   in, so Common Crawl has no Lever companies.
+- **A list you download**: `jobhunt companies import <file or folder>` reads every link in
+  it, in any format, and queues the job boards on the eight systems above, checked the same
+  way (200 now by default, `--check N`; the rest on later refreshes). For example the
+  employer registry of [career-ops](https://github.com/career-ops-hq/career-ops) (its
+  `employers/boards` folder; "Employer registry by the career-ops contributors, CC BY 4.0").
+  Rows it marks retired are skipped. Only the company ids are kept, in `explore.db`.
 
 A lookup that finds nothing is remembered for 30 days.
 
@@ -150,7 +159,8 @@ reading one, and nothing adds it back by itself. Two companies can share a name 
 "Notion" may not be the Notion you know): if one looks wrong, remove it.
 
 **In the terminal**: `jobhunt companies list`, `add <link or name>`, `remove <link or
-portal:id>`, `seed [--crawls 2 --pages 2 --check 200]`, `check [--minutes 10]`.
+portal:id>`, `seed [--crawls 2 --pages 2 --check 200]`, `check [--minutes 10]`,
+`import <file or folder> [--check 200]`.
 
 Company ids in config.yaml look like `greenhouse:gitlab`, `paylocity:{guid}`,
 `cats:{sub}/{portal id}` and `workday:{tenant}/wd5/{site}`, all taken from a real link.
@@ -178,7 +188,7 @@ Board → **Settings** changes `~/JobHunt/config.yaml` for you, so you don't hav
 
 | Tab | What |
 | --- | --- |
-| Search | Search terms, remote only, contract only, titles and companies to skip, how recent (`hours_old`) |
+| Search | Search terms, remote only, contract only, titles and companies to skip, how recent (`hours_old`), job sites (Indeed, LinkedIn, Dice, Glassdoor) |
 | Apply rules | Minimum ATS match to apply, required keywords only, minimum fit to tailor, longest resume, and resume tailoring: **Honest** (tailors the best fits by itself) or **Off** (only the jobs you pick). There is no other mode and nothing is approved or sent for you |
 | Morning run | The weekday schedule |
 | Connections | Claude, Gmail, Adzuna (below) |
@@ -186,7 +196,7 @@ Board → **Settings** changes `~/JobHunt/config.yaml` for you, so you don't hav
 
 Every save is checked the same way `jobhunt` checks the file at startup before it's written;
 the previous file is kept as `config.yaml.bak`, your comments stay, and settings the page
-doesn't know are refused. Everything else (locations, sites, companies, about_me, model…)
+doesn't know are refused. Everything else (locations, companies, about_me, model…)
 is still edited in the file.
 
 ## Connections
@@ -279,7 +289,7 @@ site passwords or cookies and never signs in for you.
 | `remote_only: true` | Keep only clearly remote jobs (anything saying hybrid/on-site is dropped) |
 | `job_type: contract` | Keep only contracts (C2C, W2 contract, 1099, contract-to-hire) |
 | `min_ats_to_apply: 97` | Nothing can be marked applied (board or terminal) below this ATS match |
-| `sites: [indeed, glassdoor, dice]` | All three filter remote + contract themselves. LinkedIn can't and ZipRecruiter blocks automated searches: use the Send to Job Hunter button there |
+| `sites: [indeed, linkedin, dice]` | Where `jobhunt run` searches (also `glassdoor`; ZipRecruiter blocks automated searches, so use the Send to Job Hunter button there). Indeed, Glassdoor and Dice filter age, remote and contract themselves. LinkedIn is searched without logging in and gets one filter only (age); remote, contract, US and age are checked again here. It runs at most 8 searches (search term × location), 50 results each, 3–6 seconds apart, and stops for the run when it says "too many requests" |
 | `companies: [greenhouse:gitlab, lever:acme, workday:acme/wd5/Careers]` | Company career pages checked on every search (and always read first by Explore), through the hiring systems' free public job feeds: greenhouse, lever, ashby, workable, smartrecruiters, paylocity, cats, workday. The id is the one in the company's job-board link (see Career pages) |
 | `company_keywords: [python]` | Only career-page jobs mentioning one of these are scored (default: the specific words in your search terms) |
 | `max_tailor_per_run: 0` | Score only; tailor the ones you pick |
@@ -313,12 +323,20 @@ Share of the job's keywords your tailored resume contains (required ones count 3
 minus 5 per format problem (no email/phone, missing sections, too short or long). Common
 equivalents count (BS = Bachelor's degree, Postgres = PostgreSQL). Real ATS systems vary;
 use it to spot gaps, not as a promise. A low score with an honest resume is fine: the
-"Missing" list tells you what to learn or what to mention if you really have it.
+"Missing" list tells you what to learn or what to mention if you really have it. Tips cost
+nothing: for example, job dates written in more than one style ("Jan 2023" and "2022"),
+which some parsers misread as years of experience.
 
 ## Limits
 
-- LinkedIn often blocks searches (HTTP 429) and ignores remote/contract filters, so it's
-  better to find LinkedIn and Dice jobs yourself and add them by link.
+- LinkedIn is the least reliable source, on purpose. Job Hunter never logs in to it (no
+  password, no cookies), so it sees only LinkedIn's public job search: it often answers
+  "too many requests" (HTTP 429) after a few searches, and then LinkedIn is skipped until
+  the next run (no retrying in a loop). It takes one filter at a time, so it is asked for
+  recent jobs and the remote/contract/US checks happen here, which means fewer of its 50
+  results per search are kept. Results come one page at a time with pauses, so a LinkedIn
+  search takes minutes. For more of LinkedIn, run a search in your own browser and use
+  **Send this search to Explore**, or add jobs by link.
 - Postings re-shared by job boards (e.g. "Tech Ladies") show the board as the company.
 - No auto-submit, on purpose: it gets accounts banned and sends weak applications.
 
