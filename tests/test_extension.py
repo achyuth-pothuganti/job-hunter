@@ -69,7 +69,7 @@ def test_send_a_search_to_explore(board: Any) -> None:  # noqa: F811
     assert c.post("/api/explore/import", {"site": "Indeed", "items": indeed})["new"] == 1
     explore = c.get("/api/explore")
     assert "sent" in explore["sources"]
-    gamma = next(x for x in explore["listings"] if x["company"] == "Gamma")
+    [gamma] = c.post("/api/explore/search", {"company": "gamma"})["items"]
     assert gamma["url"] == "https://www.indeed.com/viewjob?jk=0123456789abcdef"
     assert not gamma["contract"] and gamma["salary"] == "$60 an hour"
 

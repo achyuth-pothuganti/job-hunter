@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from jobhunt import crawl, discover
+from jobhunt import crawl, discover, ranking
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
 from jobhunt.posting import PostingError, fetch_api, fetch_html, html_to_text
@@ -102,6 +102,11 @@ class Listing:
     us_ok: bool = True
     software: bool = True  # the title looks like a software role
     excluded: str = ""  # why your title/company rules would skip it ("" = they don't)
+    workplace: str = ""  # remote, hybrid, onsite or "" (see ranking.py)
+    kinds: str = " "  # job types, space separated with spaces around: " contract c2c "
+    level: str = ""  # junior, mid, senior, lead or ""
+    pay_value: float | None = None  # lowest yearly pay, for sorting
+    match: int | None = None  # how much of your resume it mentions, 0-100
     found: str = ""
     seen: str = ""
 
@@ -132,6 +137,15 @@ def _finish(item: Listing) -> Listing:
     item.title = " ".join(item.title.split())[:200]
     item.company = " ".join(item.company.split())[:120]
     item.location = " ".join(loc.split())[:160]
+    for key, value in ranking.tags(
+        remote=item.remote,
+        location=item.location,
+        title=item.title,
+        job_type=item.job_type,
+        description=item.description,
+        salary=item.salary,
+    ).items():
+        setattr(item, key, value)
     return item
 
 
@@ -691,8 +705,44 @@ CREATE TABLE IF NOT EXISTS probes (
 COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
     "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
-    "software", "excluded",
+    "software", "excluded", "workplace", "kinds", "level", "pay_value", "match",
 )  # fmt: skip
+NEW_LISTING_COLUMNS = (
+    ("software", "INTEGER NOT NULL DEFAULT 1"),
+    ("excluded", "TEXT NOT NULL DEFAULT ''"),
+    ("workplace", "TEXT NOT NULL DEFAULT ''"),
+    ("kinds", "TEXT NOT NULL DEFAULT ' '"),
+    ("level", "TEXT NOT NULL DEFAULT ''"),
+    ("pay_value", "REAL"),
+    ("match", "INTEGER"),
+)
+SEARCH_SCHEMA = """
+CREATE INDEX IF NOT EXISTS listings_age ON listings (COALESCE(NULLIF(posted, ''), found));
+CREATE INDEX IF NOT EXISTS listings_match ON listings (match);
+CREATE INDEX IF NOT EXISTS listings_pay ON listings (pay_value);
+CREATE INDEX IF NOT EXISTS listings_source ON listings (source);
+CREATE INDEX IF NOT EXISTS listings_company ON listings (company COLLATE NOCASE);
+CREATE VIRTUAL TABLE IF NOT EXISTS listings_fts USING fts5(
+    title, company, location, description,
+    content='listings', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS listings_fts_ai AFTER INSERT ON listings BEGIN
+    INSERT INTO listings_fts (rowid, title, company, location, description)
+    VALUES (new.id, new.title, new.company, new.location, new.description);
+END;
+CREATE TRIGGER IF NOT EXISTS listings_fts_ad AFTER DELETE ON listings BEGIN
+    INSERT INTO listings_fts (listings_fts, rowid, title, company, location, description)
+    VALUES ('delete', old.id, old.title, old.company, old.location, old.description);
+END;
+CREATE TRIGGER IF NOT EXISTS listings_fts_au AFTER UPDATE OF title, company, location,
+    description ON listings BEGIN
+    INSERT INTO listings_fts (listings_fts, rowid, title, company, location, description)
+    VALUES ('delete', old.id, old.title, old.company, old.location, old.description);
+    INSERT INTO listings_fts (rowid, title, company, location, description)
+    VALUES (new.id, new.title, new.company, new.location, new.description);
+END;
+"""
+SEARCH_VERSION = "2"  # bump to work out the search columns again for stored listings
 
 
 class ListingStore:
@@ -704,12 +754,11 @@ class ListingStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(listings)")}
-        for name, decl in (
-            ("software", "INTEGER NOT NULL DEFAULT 1"),
-            ("excluded", "TEXT NOT NULL DEFAULT ''"),
-        ):
+        for name, decl in NEW_LISTING_COLUMNS:
             if name not in cols:  # files made by older versions
                 self._conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
+        self._conn.executescript(SEARCH_SCHEMA)
+        self.matcher: ranking.Matcher | None = None  # set by use_resume()
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(companies)")}
         for name, decl in (
             ("status", "TEXT NOT NULL DEFAULT 'active'"),
@@ -718,9 +767,56 @@ class ListingStore:
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {decl}")
         self._recheck_us()
+        if self.get_meta("search_version") != SEARCH_VERSION:
+            self._backfill()
 
     def close(self) -> None:
         self._conn.close()
+
+    def _backfill(self) -> None:
+        """Listings stored by an older version: work out their search columns and index."""
+        with self._lock, self._conn as c:
+            rows = c.execute(
+                "SELECT id, remote, location, title, job_type, description, salary FROM listings"
+            ).fetchall()
+            c.executemany(
+                "UPDATE listings SET workplace = ?, kinds = ?, level = ?, pay_value = ? "
+                "WHERE id = ?",
+                [
+                    (*ranking.tags(
+                        remote=None if r["remote"] is None else bool(r["remote"]),
+                        location=r["location"], title=r["title"], job_type=r["job_type"],
+                        description=r["description"], salary=r["salary"],
+                    ).values(), r["id"])
+                    for r in rows
+                ],
+            )  # fmt: skip
+            c.execute("INSERT INTO listings_fts (listings_fts) VALUES ('rebuild')")
+            c.execute("INSERT OR REPLACE INTO meta VALUES ('search_version', ?)", (SEARCH_VERSION,))
+            c.execute("DELETE FROM meta WHERE key = 'match_for'")  # match again
+
+    # --- your resume match ------------------------------------------------------------
+
+    def use_resume(self, master: dict[str, Any] | None) -> bool:
+        """Score listings against this resume (None: no resume, no scores). Rescores every
+        stored listing only when the resume's skills or titles changed. Returns whether a
+        resume is in use."""
+        matcher = ranking.matcher_for(master)
+        self.matcher = None if matcher.terms.empty else matcher
+        mark = "none" if self.matcher is None else matcher.terms.fingerprint()
+        if self.get_meta("match_for") == mark:
+            return self.matcher is not None
+        with self._lock, self._conn as c:
+            if self.matcher is None:
+                c.execute("UPDATE listings SET match = NULL")
+            else:
+                rows = c.execute("SELECT id, title, description FROM listings").fetchall()
+                c.executemany(
+                    "UPDATE listings SET match = ? WHERE id = ?",
+                    [(matcher.score(r["title"], r["description"]), r["id"]) for r in rows],
+                )
+            c.execute("INSERT OR REPLACE INTO meta VALUES ('match_for', ?)", (mark,))
+        return self.matcher is not None
 
     def _recheck_us(self) -> None:
         """Listings once marked not open to the US by an older, stricter rule."""
@@ -776,6 +872,9 @@ class ListingStore:
                     "contract": int(item.contract),
                     "us_ok": int(item.us_ok),
                     "software": int(item.software),
+                    "match": self.matcher.score(item.title, item.description)
+                    if self.matcher
+                    else None,
                     "description": item.description[:60_000],
                     "found": today,
                     "seen": today,
@@ -789,6 +888,112 @@ class ListingStore:
             oldest = (date.fromisoformat(today) - timedelta(days=KEEP_DAYS)).isoformat()
             c.execute("DELETE FROM listings WHERE seen < ?", (oldest,))
         return new, known
+
+    # --- search (Explore's page asks for 50 at a time) ----------------------------------
+
+    def search(
+        self,
+        f: Filters,
+        *,
+        on_board: dict[str, int] | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        today: date | None = None,
+    ) -> dict[str, Any]:
+        """One page of listings matching f, the total, and how many each filter option
+        would show (with the other filters applied)."""
+        on_board = on_board or {}
+        today = today or date.today()
+        with self._lock:
+            c = self._conn
+            c.execute("CREATE TEMP TABLE IF NOT EXISTS board_urls (url TEXT PRIMARY KEY)")
+            c.execute("DELETE FROM temp.board_urls")
+            c.executemany(
+                "INSERT OR IGNORE INTO temp.board_urls VALUES (?)",
+                [(normalize_url(u),) for u in on_board],
+            )
+            parts = f.where(today)
+            where, args = _join(parts.values())
+            total = c.execute(f"SELECT count(*) FROM listings WHERE {where}", args).fetchone()[0]
+            order = {
+                "match": "match IS NULL, match DESC, age DESC, id DESC",
+                "pay": "pay_value IS NULL, pay_value DESC, age DESC, id DESC",
+            }.get(f.sort, "age DESC, id DESC")
+            rows = c.execute(
+                "SELECT id, url, source, title, company, location, remote, contract, us_ok, "
+                "software, excluded, workplace, kinds, level, match, job_type, salary, posted, "
+                "found, search, length(description) AS text_len, "
+                f"COALESCE(NULLIF(posted, ''), found) AS age FROM listings WHERE {where} "
+                f"ORDER BY {order} LIMIT ? OFFSET ?",
+                [*args, max(1, min(limit, 200)), max(0, offset)],
+            ).fetchall()
+            facets = self._facets(f, parts, today)
+        items = []
+        for r in rows:
+            item = dict(r)
+            item.pop("age")
+            item["kinds"] = item["kinds"].split()
+            item["job_id"] = on_board.get(item["url"])
+            items.append(item)
+        if on_board:  # board urls may be stored un-normalized: match both ways
+            norm = {normalize_url(u): i for u, i in on_board.items()}
+            for item in items:
+                item["job_id"] = item["job_id"] or norm.get(item["url"])
+        return {"total": total, "items": items, "facets": facets, "offset": offset}
+
+    def _facets(self, f: Filters, parts: dict[str, Any], today: date) -> dict[str, Any]:
+        c = self._conn
+
+        def without(*names: str) -> tuple[str, list[Any]]:
+            return _join(v for k, v in parts.items() if k not in names)
+
+        out: dict[str, Any] = {}
+        for name, values in (("workplace", ranking.WORKPLACES), ("level", ranking.LEVELS)):
+            where, args = without(name)
+            got = dict(
+                c.execute(
+                    f"SELECT {name}, count(*) FROM listings WHERE {where} GROUP BY {name}", args
+                ).fetchall()
+            )
+            out[name] = {**{v: got.get(v, 0) for v in values}, "none": got.get("", 0)}
+        where, args = without("source")
+        out["source"] = dict(
+            c.execute(
+                f"SELECT source, count(*) FROM listings WHERE {where} GROUP BY source", args
+            ).fetchall()
+        )
+        where, args = without("kind")
+        sums = ", ".join(f"SUM(kinds LIKE '% {k} %')" for k in ranking.KINDS)
+        counts = c.execute(f"SELECT {sums} FROM listings WHERE {where}", args).fetchone()
+        out["kind"] = {k: counts[i] or 0 for i, k in enumerate(ranking.KINDS)}
+        where, args = without("days")
+        days = [1, 3, 7, 14]
+        since = [(today - timedelta(days=d)).isoformat() for d in days]
+        sums = ", ".join(f"SUM(COALESCE(NULLIF(posted, ''), found) >= '{d}')" for d in since)
+        counts = c.execute(f"SELECT count(*), {sums} FROM listings WHERE {where}", args).fetchone()
+        out["days"] = {"0": counts[0], **{str(d): counts[i + 1] or 0 for i, d in enumerate(days)}}
+        for name, test in (
+            ("pay", "salary != ''"),
+            ("us", "us_ok = 1"),
+            ("software", "software = 1"),
+            ("hide_excluded", "excluded = ''"),
+            ("hide_board", "url NOT IN (SELECT url FROM temp.board_urls)"),
+        ):
+            where, args = without(name)
+            out[name] = (
+                c.execute(f"SELECT SUM({test}) FROM listings WHERE {where}", args).fetchone()[0]
+                or 0
+            )
+        where, args = without("company")
+        out["company"] = [
+            [r[0], r[1]]
+            for r in c.execute(
+                f"SELECT company, count(*) AS n FROM listings WHERE {where} AND company != '' "
+                "GROUP BY company COLLATE NOCASE ORDER BY n DESC, company LIMIT 15",
+                args,
+            ).fetchall()
+        ]
+        return out
 
     def log_refresh(self, summary: str) -> None:
         with self._lock, self._conn as c:
@@ -976,6 +1181,10 @@ class ListingStore:
         with self._lock, self._conn as c:
             c.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
 
+    def count(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT count(*) FROM listings").fetchone()[0])
+
     def has_url(self, url: str) -> bool:
         with self._lock:
             row = self._conn.execute(
@@ -1002,6 +1211,123 @@ class ListingStore:
                 [h for h in hosts for _ in (0, 1)],
             ).fetchall()
         return [(r["company"], f"{r['url']}\n{r['description']}") for r in rows]
+
+
+def _join(parts: Iterable[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
+    sql: list[str] = []
+    args: list[Any] = []
+    for clause, values in parts:
+        sql.append(f"({clause})")
+        args += values
+    return (" AND ".join(sql) or "1"), args
+
+
+def _fts_query(text: str) -> str:
+    """What you typed, as an FTS5 query: every word must appear (as a word start), so
+    'pyth djan' finds Python Django. Quotes keep symbols like C# or .NET literal."""
+    words = re.findall(r"[\w+#.]+", text.lower())
+    return " AND ".join('"' + w.replace('"', "") + '"*' for w in words[:12])
+
+
+@dataclass(slots=True)
+class Filters:
+    """What you picked on Explore's page. Nothing is on unless you pick it."""
+
+    q: str = ""
+    location: str = ""
+    us: bool = False
+    workplace: list[str] = field(default_factory=list)
+    kind: list[str] = field(default_factory=list)
+    level: list[str] = field(default_factory=list)
+    days: int = 0
+    pay: bool = False
+    software: bool = False
+    hide_excluded: bool = False
+    hide_board: bool = False
+    source: list[str] = field(default_factory=list)  # empty: every source
+    company: str = ""
+    hide_companies: list[str] = field(default_factory=list)
+    sort: str = "newest"  # match, newest or pay
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Filters:
+        def words(value: Any, allowed: Iterable[str] | None = None) -> list[str]:
+            items = value if isinstance(value, list) else str(value or "").split(",")
+            out = [str(x).strip().lower() for x in items if str(x).strip()]
+            return [x for x in out if allowed is None or x in allowed][:40]
+
+        return cls(
+            q=str(raw.get("q") or "")[:200],
+            location=str(raw.get("location") or "")[:100],
+            us=bool(raw.get("us")),
+            workplace=words(raw.get("workplace"), (*ranking.WORKPLACES, "none")),
+            kind=words(raw.get("kind"), ranking.KINDS),
+            level=words(raw.get("level"), (*ranking.LEVELS, "none")),
+            days=int(raw.get("days") or 0) if str(raw.get("days") or "0").isdigit() else 0,
+            pay=bool(raw.get("pay")),
+            software=bool(raw.get("software")),
+            hide_excluded=bool(raw.get("hide_excluded")),
+            hide_board=bool(raw.get("hide_board")),
+            source=words(raw.get("source")),
+            company=str(raw.get("company") or "")[:100],
+            hide_companies=words(raw.get("hide_companies")),
+            sort=str(raw.get("sort") or "newest") if raw.get("sort") in ("match", "pay") else
+            "newest",
+        )  # fmt: skip
+
+    def where(self, today: date) -> dict[str, tuple[str, list[Any]]]:
+        """One SQL condition per filter, by name (so counts can leave one out)."""
+        out: dict[str, tuple[str, list[Any]]] = {}
+        query = _fts_query(self.q)
+        if query:
+            out["q"] = (
+                "id IN (SELECT rowid FROM listings_fts WHERE listings_fts MATCH ?)",
+                [query],
+            )
+        if self.location.strip():
+            out["location"] = ("location LIKE ?", [f"%{self.location.strip()}%"])
+        if self.us:
+            out["us"] = ("us_ok = 1", [])
+        if self.workplace:
+            vals = ["" if w == "none" else w for w in self.workplace]
+            out["workplace"] = (f"workplace IN ({','.join('?' * len(vals))})", vals)
+        if self.kind:
+            out["kind"] = (" OR ".join("kinds LIKE ?" for _ in self.kind),
+                           [f"% {k} %" for k in self.kind])  # fmt: skip
+        if self.level:
+            vals = ["" if v == "none" else v for v in self.level]
+            out["level"] = (f"level IN ({','.join('?' * len(vals))})", vals)
+        if self.days:
+            since = (today - timedelta(days=self.days)).isoformat()
+            out["days"] = ("COALESCE(NULLIF(posted, ''), found) >= ?", [since])
+        if self.pay:
+            out["pay"] = ("salary != ''", [])
+        if self.software:
+            out["software"] = ("software = 1", [])
+        if self.hide_excluded:
+            out["hide_excluded"] = ("excluded = ''", [])
+        if self.hide_board:
+            out["hide_board"] = ("url NOT IN (SELECT url FROM temp.board_urls)", [])
+        if self.source:
+            out["source"] = (f"source IN ({','.join('?' * len(self.source))})", self.source)
+        if self.company.strip():
+            out["company"] = ("company LIKE ?", [f"%{self.company.strip()}%"])
+        if self.hide_companies:
+            out["hide_companies"] = (
+                " AND ".join("company NOT LIKE ?" for _ in self.hide_companies),
+                [f"%{c}%" for c in self.hide_companies],
+            )
+        return out
+
+
+def your_resume(cfg: Config) -> dict[str, Any] | None:
+    """Your master resume, or None if there isn't one (yet)."""
+    from jobhunt.resume import load_master
+
+    try:
+        return load_master(cfg.resume_json)
+    except (FileNotFoundError, ValueError, OSError):
+        return None
 
 
 def store_path(cfg: Config) -> Path:
@@ -1065,6 +1391,7 @@ def refresh(
     names of companies you've seen), read every watched career page, and store it all."""
     fetch = fetch or _fetch_big
     report = RefreshReport()
+    store.use_resume(your_resume(cfg))  # new listings get a match score
     wanted = list(sources) if sources is not None else [*FREE, "portals"]
     batches: list[tuple[str, list[Listing]]] = []
     for name in wanted:

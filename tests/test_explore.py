@@ -256,12 +256,16 @@ def test_explore_endpoints(board: Any) -> None:  # noqa: F811
     b, c, _ = board
     b._fetch = Web()
     state = c.get("/api/explore")
-    assert state["listings"] == [] and state["adzuna"]["ready"] is False
+    assert state["count"] == 0 and state["adzuna"]["ready"] is False
+    assert "listings" not in state  # never all at once: pages of 50 from /search
+    assert state["has_resume"] is True
     c.post("/api/explore/refresh", {"adzuna": True})  # no key: Adzuna is simply skipped
     b.tasks.wait()
     assert b.tasks.current.state == "done", b.tasks.current.messages
-    rows = c.get("/api/explore")["listings"]
-    assert rows and all(r["job_id"] is None for r in rows)
+    page = c.post("/api/explore/search", {"limit": 100})
+    rows = page["items"]
+    assert rows and page["total"] == len(rows) and all(r["job_id"] is None for r in rows)
+    assert all(r["match"] is not None for r in rows)  # scored against your resume
     pick = next(r for r in rows if r["source"] == "dice")
     assert "description" in c.get(f"/api/explore/{pick['id']}")
     c.post("/api/explore/add", {"ids": [pick["id"]]})
@@ -270,8 +274,12 @@ def test_explore_endpoints(board: Any) -> None:  # noqa: F811
     [job] = b.app.store.list()
     assert job.fit is not None and job.search == "Explore (Dice)"
     assert job.description and len(job.description) > 200  # read in full from the page
-    after = {r["id"]: r for r in c.get("/api/explore")["listings"]}
+    after = {r["id"]: r for r in c.post("/api/explore/search", {"limit": 100})["items"]}
     assert after[pick["id"]]["job_id"] == job.id
+    hidden = c.post("/api/explore/search", {"limit": 100, "hide_board": True})
+    assert (
+        hidden["total"] == page["total"] - 1 and hidden["facets"]["hide_board"] == hidden["total"]
+    )
     # The key goes in, never comes back out.
     saved = c.post("/api/adzuna", {"app_id": "abcd1234", "app_key": "x" * 32})
     assert saved == c.get("/api/adzuna") and "x" * 32 not in json.dumps(saved)

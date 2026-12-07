@@ -325,3 +325,12 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .ex-side-head h3 { margin: 0; }
 #ex-filters { margin-right: 8px; }
 .chip.warn { color: var(--muted); border-style: dashed; }
+.ex-opts { display: flex; flex-direction: column; gap: 5px; }
+.ex-opts .toggle, .ex-side > .toggle { width: 100%; }
+.ex-side .n { margin-left: auto; font-size: 11.5px; }
+.ex-side select { width: 100%; }
+.ex-top-co { display: flex; flex-wrap: wrap; gap: 4px; }
+.ex-top-co button { padding: 2px 8px; font-size: 11.5px; border-radius: 99px; }
+.ex-top-co button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.match { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ex-list.loading { opacity: .6; }

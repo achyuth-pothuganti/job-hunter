@@ -335,6 +335,8 @@ class Board:
                     return self.explore_state()
                 case "GET", ["explore", listing_id]:
                     return self.explore_one(listing_id)
+                case "POST", ["explore", "search"]:
+                    return self.explore_search(body)
                 case "POST", ["explore", "refresh"]:
                     return self.explore_refresh(body)
                 case "POST", ["explore", "add"]:
@@ -536,20 +538,30 @@ class Board:
     # --- Explore: many listings, filtered by you, scored only when added -----------------
 
     def explore_state(self) -> dict[str, Any]:
-        on_board = {j.url: j.id for j in self.app.store.list()}
-        rows = self.listings.rows()
-        for r in rows:
-            r["job_id"] = on_board.get(r["url"])
+        """Explore's page: everything but the listings (those come 50 at a time)."""
+        has_resume = self.listings.use_resume(explore.your_resume(self.cfg))
         az = explore.load_adzuna(self.cfg.root)
         return {
-            "listings": rows,
+            "count": self.listings.count(),
             "last": self.listings.last_refresh(),
             "sources": explore.SOURCES,
             "terms": self.cfg.search_terms,
+            "has_resume": has_resume,
             "adzuna": az.public(),
             "adzuna_per_refresh": min(explore.ADZUNA_PAGES, az.calls_left),
             "companies_watched": len(explore.watched_boards(self.cfg, self.listings)),
         }
+
+    def explore_search(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A page of listings for what you picked (search text, filters, sort)."""
+        filters = explore.Filters.from_dict(body)
+        on_board = {j.url: j.id for j in self.app.store.list() if j.id is not None}
+        try:
+            offset = max(0, int(body.get("offset") or 0))
+            limit = max(1, min(100, int(body.get("limit") or 50)))
+        except (TypeError, ValueError) as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "offset and limit must be numbers") from exc
+        return self.listings.search(filters, on_board=on_board, offset=offset, limit=limit)
 
     def explore_one(self, listing_id: str) -> dict[str, Any]:
         item = self.listings.get(int(listing_id)) if listing_id.isdigit() else None

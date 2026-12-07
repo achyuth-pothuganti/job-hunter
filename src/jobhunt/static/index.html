@@ -46,24 +46,39 @@
 
   <main class="explore" id="explore" aria-label="Explore listings" hidden>
     <aside class="ex-side" id="ex-side" aria-label="Filters">
-      <input id="ex-q" type="search" placeholder="Search: python django aws…" aria-label="Search listings">
-      <div class="ex-side-head"><h3>Show only</h3>
+      <input id="ex-q" type="search" placeholder="Search title, company, skills…" aria-label="Search listings" autocomplete="off">
+      <div class="ex-side-head"><h3>Sort by</h3>
         <button class="ghost small" id="ex-clear" type="button">Clear all</button></div>
-      <label class="toggle"><input type="checkbox" id="ex-remote"> Remote</label>
-      <label class="toggle"><input type="checkbox" id="ex-contract"> Contract</label>
-      <label class="toggle"><input type="checkbox" id="ex-us"> Open to US</label>
-      <label class="toggle"><input type="checkbox" id="ex-pay"> Pay listed</label>
-      <label class="toggle"><input type="checkbox" id="ex-soft"> Software roles</label>
-      <label class="toggle"><input type="checkbox" id="ex-rules"> Hide my excluded titles/companies</label>
-      <label class="toggle"><input type="checkbox" id="ex-hide-board"> Hide jobs on my board</label>
+      <select id="ex-sort" aria-label="Sort by">
+        <option value="match">Best match for you</option>
+        <option value="newest">Newest</option>
+        <option value="pay">Pay (highest first)</option>
+      </select>
+      <h3>Location</h3>
+      <input id="ex-loc" type="text" placeholder="City, state or country" aria-label="Location" autocomplete="off">
+      <label class="toggle"><input type="checkbox" id="ex-us"> Open to US <span class="n muted" id="n-us"></span></label>
+      <h3>Workplace</h3>
+      <div class="ex-opts" id="ex-workplace"></div>
+      <h3>Job type</h3>
+      <div class="ex-opts" id="ex-kind"></div>
+      <h3>Experience</h3>
+      <div class="ex-opts" id="ex-level"></div>
       <h3>Posted</h3>
       <div class="ex-days" id="ex-days"></div>
+      <h3>Show only</h3>
+      <label class="toggle"><input type="checkbox" id="ex-pay"> Pay listed <span class="n muted" id="n-pay"></span></label>
+      <label class="toggle"><input type="checkbox" id="ex-soft"> Software roles <span class="n muted" id="n-software"></span></label>
+      <label class="toggle"><input type="checkbox" id="ex-rules"> Hide my excluded titles/companies <span class="n muted" id="n-hide_excluded"></span></label>
+      <label class="toggle"><input type="checkbox" id="ex-hide-board"> Hide jobs on my board <span class="n muted" id="n-hide_board"></span></label>
       <h3>Sources</h3>
-      <div id="ex-sources" class="ex-sources"></div>
+      <div class="ex-opts" id="ex-sources"></div>
       <div class="ex-co muted"><span id="ex-co-text">Company career pages</span>
         <button class="ghost small" id="ex-co-manage">Manage…</button></div>
+      <h3>Company</h3>
+      <input id="ex-company" type="text" placeholder="Company name" aria-label="Company" autocomplete="off">
+      <div class="ex-top-co" id="ex-top-co"></div>
       <h3>Hide companies</h3>
-      <input id="ex-hide-co" type="text" placeholder="e.g. Turing, EPAM" aria-label="Companies to hide">
+      <input id="ex-hide-co" type="text" placeholder="e.g. Turing, EPAM" aria-label="Companies to hide" autocomplete="off">
     </aside>
     <section class="ex-main">
       <div class="ex-bar">
