@@ -430,3 +430,14 @@ def test_general_terms_met_by_specific_tools() -> None:
     assert contains_term("containerized services", "containerization")
     assert not contains_term("Infrastructure as code reviews", "Terraform")  # not the reverse
     assert not contains_term("Used containers", "Docker")
+
+
+def test_mixed_date_styles_are_a_tip_not_a_penalty(master: dict[str, Any]) -> None:
+    # The sample resume has "Jan 2023 - Present" and "Summer 2022".
+    report = ats.check(master, ["Python", "Flask"])
+    assert ats.date_styles(master) == ["month_name", "year"]
+    assert report.tips and "Jan 2023, 2023" in report.tips[0]
+    assert report.tips[0] in report.notes()
+    master["experience"][1]["dates"] = "Jun 2022 - Aug 2022"
+    same = ats.check(master, ["Python", "Flask"])
+    assert same.tips == [] and same.score == report.score  # nothing taken off either way
