@@ -126,6 +126,23 @@ the Job Hunter button. Keep `jobhunt ui` running while you apply. Safari can't r
 
 It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.
 
+## Settings (on the board)
+
+Board → **Settings** changes `~/JobHunt/config.yaml` for you, so you don't have to edit it by hand:
+
+| Tab | What |
+| --- | --- |
+| Search | Search terms, remote only, contract only, titles and companies to skip, how recent (`hours_old`) |
+| Apply rules | Minimum ATS match to apply, required keywords only, minimum fit to tailor, longest resume, and resume tailoring: **Honest** (tailors the best fits by itself) or **Off** (only the jobs you pick). There is no other mode and nothing is approved or sent for you |
+| Morning run | The weekday schedule |
+| Connections | Claude, Gmail, Adzuna (below) |
+| Answers | The Apply helper's saved answers |
+
+Every save is checked the same way `jobhunt` checks the file at startup before it's written;
+the previous file is kept as `config.yaml.bak`, your comments stay, and settings the page
+doesn't know are refused. Everything else (locations, sites, companies, about_me, model…)
+is still edited in the file.
+
 ## Connections
 
 Board → **Settings** → *Connections* shows what is connected and how to connect the rest.
@@ -218,12 +235,13 @@ site passwords or cookies and never signs in for you.
 | `companies: [greenhouse:gitlab, lever:acme, ashby:acme, workable:acme, smartrecruiters:acme]` | Company career pages checked on every search (and always read by Explore), through the hiring systems' free public job feeds. The name is the one in the company's job-board link |
 | `company_keywords: [python]` | Only career-page jobs mentioning one of these are scored (default: the specific words in your search terms) |
 | `max_tailor_per_run: 0` | Score only; tailor the ones you pick |
+| `resume_mode: off` | Never tailor by itself (`honest`, the default, tailors the best fits). No other value is accepted |
 
 ## Files (all in `~/JobHunt`, readable only by you)
 
 | File | What |
 | --- | --- |
-| `config.yaml` | Your search settings |
+| `config.yaml` | Your search settings (`config.yaml.bak`: the one before the last Settings save) |
 | `resume/resume.json` | Your master resume as facts. The only source tailoring may use |
 | `tailored/<id>-<company>-<title>.docx` | The resume for that job (and a `.txt` for paste-in forms) |
 | `Job Tracker.xlsx` | The spreadsheet. Rebuilt on every change, so edit status and notes with `jobhunt mark` / `note`, not in the sheet |

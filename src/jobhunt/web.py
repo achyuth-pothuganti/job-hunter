@@ -17,7 +17,7 @@ import sys
 import threading
 import traceback
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +35,7 @@ from jobhunt import (
     fill,
     mail,
     resume,
+    settings_file,
     today,
     tracking,
 )
@@ -346,6 +347,10 @@ class Board:
                     return self.save_adzuna(body)
                 case "GET", ["connections"]:
                     return self.connections()
+                case "GET", ["settings"]:
+                    return self.settings_page()
+                case "POST", ["settings"]:
+                    return self.save_settings(body)
                 case "GET", ["mail"]:
                     return mail.public(self.cfg.root)
                 case "POST", ["mail"]:
@@ -698,10 +703,30 @@ class Board:
     def connections(self) -> dict[str, Any]:
         return {
             "gmail": mail.public(self.cfg.root),
+            "adzuna": explore.load_adzuna(self.cfg.root).public(),
             "claude": claude_mcp.status(
                 self.cfg, desktop=self.claude_desktop, code=self.claude_code
             ),
         }
+
+    def settings_page(self) -> dict[str, Any]:
+        return {
+            "values": settings_file.values(self.cfg),
+            "job_types": list(config.JOB_TYPES),
+            "path": str(self.cfg.root / "config.yaml"),
+            "schedule": daily.schedule_status(self.launch_agents),
+        }
+
+    def save_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Write config.yaml (checked first, old one kept as .bak) and use it right away."""
+        try:
+            new = settings_file.save(self.cfg.root, body.get("values") or {})
+        except (ValueError, config.ConfigError) as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        for f in fields(config.Config):
+            if f.name != "root":
+                setattr(self.cfg, f.name, getattr(new, f.name))
+        return self.settings_page()
 
     def save_mail(self, body: dict[str, Any]) -> dict[str, Any]:
         try:

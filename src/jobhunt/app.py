@@ -180,6 +180,8 @@ class App:
         return path, report, result
 
     def tailor_best(self, summary: RunSummary) -> None:
+        if self.cfg.resume_mode == "off":  # you tailor the jobs you pick
+            return
         best = self.cfg.min_fit_to_tailor
         todo = [j for j in self.store.list(["scored"]) if (j.fit or 0) >= best]
         todo = todo[: self.cfg.max_tailor_per_run]

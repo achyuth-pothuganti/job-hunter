@@ -36,6 +36,7 @@ class Config:
     apply_on: str = "all"  # which ATS match min_ats_to_apply checks: "all" or "required"
     max_tailor_per_run: int = 10
     resume_max_pages: int = 2  # tailored resumes never run longer than this
+    resume_mode: str = "honest"  # honest: tailor the best fits by itself; off: only when asked
     model: str = "sonnet"
     root: Path = field(default_factory=home)
 
@@ -58,6 +59,7 @@ class Config:
 
 
 PORTALS = ("greenhouse", "lever", "ashby", "workable", "smartrecruiters")
+RESUME_MODES = ("honest", "off")  # there is no other mode: tailoring never invents anything
 JOB_TYPES = ("", "contract", "fulltime", "parttime", "temporary", "internship")
 
 
@@ -113,6 +115,14 @@ def load(root: Path | None = None) -> Config:
     if not 1 <= int(cfg.resume_max_pages) <= 8:
         raise ConfigError("resume_max_pages must be between 1 and 8")
     cfg.resume_max_pages = int(cfg.resume_max_pages)
+    if cfg.resume_mode is False:  # YAML reads a bare `off` as false
+        cfg.resume_mode = "off"
+    cfg.resume_mode = str(cfg.resume_mode or "honest").strip().lower()
+    if cfg.resume_mode not in RESUME_MODES:
+        raise ConfigError(
+            "resume_mode must be 'honest' or 'off'. There is no other mode: tailoring only "
+            "ever uses facts from your master resume."
+        )
     if cfg.job_type not in JOB_TYPES:
         raise ConfigError(
             f"job_type must be one of: {', '.join(t or '(empty)' for t in JOB_TYPES)}"

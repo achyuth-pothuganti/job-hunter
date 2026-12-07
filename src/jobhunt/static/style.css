@@ -315,3 +315,9 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .cmd code { flex: 1; font-size: 12px; background: var(--sunken); padding: 6px 8px; border-radius: 6px; overflow-x: auto; white-space: nowrap; }
 .tab-pane .bad { color: var(--bad); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.set-field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
+.set-field small { font-weight: 400; }
+.set-row { display: flex; gap: 18px; flex-wrap: wrap; }
+.set-modes { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.set-mode { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: baseline; font-size: 13px; }
+.set-mode input { width: auto; margin: 0; }

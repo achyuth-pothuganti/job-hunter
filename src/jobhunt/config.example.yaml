@@ -40,4 +40,5 @@ min_ats_to_apply: 0         # jobhunt apply refuses jobs whose ATS match is belo
 apply_on: all               # all: every keyword counts; required: only the must-have ones
 max_tailor_per_run: 10
 resume_max_pages: 2         # tailored resumes never run longer than this (contract roles: 3-5)
+resume_mode: honest         # honest: tailor the best fits by itself; off: only jobs you pick
 model: sonnet               # Claude model for scoring and tailoring

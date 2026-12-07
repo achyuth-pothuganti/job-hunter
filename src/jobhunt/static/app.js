@@ -489,8 +489,8 @@ async function showResume() {
 }
 
 // --- Settings: tabs ------------------------------------------------------------------
-const settingsUi = { tab: "connections" };
-const SETTINGS_TABS = [["connections", "Connections"]];
+const settingsUi = { tab: "search" };
+const SETTINGS_TABS = [["search", "Search"], ["rules", "Apply rules"], ["morning", "Morning run"], ["connections", "Connections"], ["answers", "Answers"]];
 const SETTINGS_RENDER = {};
 
 function statusDot(on, yes, no) {
@@ -553,6 +553,134 @@ function gmailSection(g) {
   ];
 }
 
+// Search and Apply rules write config.yaml (checked first; the old file is kept as .bak).
+async function saveSettings(values, done = "Saved") {
+  const r = await attempt(() => api("settings", { values }));
+  if (!r) return null;
+  toast(done);
+  await refresh();
+  return r;
+}
+const listText = (xs) => (xs || []).join(", ");
+const listOf = (text) => text.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+function field(label, input, hint) {
+  return h("label", { class: "set-field" }, h("span", { text: label }), input, hint && h("small", { class: "muted", text: hint }));
+}
+function checkbox(checked) { return h("input", { type: "checkbox", checked }); }
+function numberBox(value, min, max) { return h("input", { type: "number", value, min, max, step: 1 }); }
+
+SETTINGS_RENDER.search = async () => {
+  const r = await attempt(() => api("settings"));
+  if (!r) return null;
+  const v = r.values;
+  const terms = h("textarea", { rows: 3, text: (v.search_terms || []).join("\n") });
+  const remote = checkbox(v.remote_only);
+  const contract = checkbox(v.job_type === "contract");
+  const titles = h("input", { type: "text", value: listText(v.exclude_title_words) });
+  const companies = h("input", { type: "text", value: listText(v.exclude_companies) });
+  const hours = numberBox(v.hours_old, 1, 720);
+  const save = () => saveSettings({
+    search_terms: listOf(terms.value),
+    remote_only: remote.checked,
+    job_type: contract.checked ? "contract" : (v.job_type === "contract" ? "" : v.job_type),
+    exclude_title_words: listOf(titles.value),
+    exclude_companies: listOf(companies.value),
+    hours_old: hours.value,
+  }, "Saved. Your next search uses these.");
+  return [
+    h("p", { class: "muted", text: `What Find jobs and the morning run look for. Saved to ${r.path} (the old one is kept as config.yaml.bak; your comments stay).` }),
+    field("Search terms (one per line)", terms, "Every term is searched in every location."),
+    h("div", { class: "set-row" },
+      h("label", { class: "toggle" }, remote, " Remote only (hybrid and on-site are dropped)"),
+      h("label", { class: "toggle" }, contract, " Contract only (C2C, W2 contract, 1099, contract-to-hire)")),
+    field("Skip titles with these words", titles, "Comma separated, e.g. senior, lead, manager"),
+    field("Skip these companies", companies, "Comma separated"),
+    field("Only jobs posted in the last (hours)", hours),
+    h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save" })),
+  ];
+};
+
+SETTINGS_RENDER.rules = async () => {
+  const r = await attempt(() => api("settings"));
+  if (!r) return null;
+  const v = r.values;
+  const minAts = numberBox(v.min_ats_to_apply, 0, 100);
+  const required = checkbox(v.apply_on === "required");
+  const minFit = numberBox(v.min_fit_to_tailor, 0, 100);
+  const pages = numberBox(v.resume_max_pages, 1, 8);
+  const modes = [["honest", "Honest", "Tailors the best fits by itself: reorders, trims and rewords only what's on your master resume, then flags anything to check."],
+    ["off", "Off", "Never tailors by itself; tailor a job when you ask (Tailor button, jobhunt tailor, or Claude)."]];
+  const radios = modes.map(([key]) => h("input", { type: "radio", name: "resume-mode", value: key, checked: v.resume_mode === key }));
+  const save = () => saveSettings({
+    min_ats_to_apply: minAts.value,
+    apply_on: required.checked ? "required" : "all",
+    min_fit_to_tailor: minFit.value,
+    resume_max_pages: pages.value,
+    resume_mode: radios.find((x) => x.checked).value,
+  });
+  return [
+    field("Minimum ATS match to apply (%)", minAts, "Nothing can be marked applied below this, on the board, in the terminal or through Claude. 0 = no rule."),
+    h("label", { class: "toggle" }, required, " Count required keywords only (not the nice-to-haves)"),
+    field("Tailor a resume for jobs scoring at least", minFit),
+    field("Longest tailored resume (pages)", pages, "Contract roles: 3\u20135."),
+    h("fieldset", { class: "set-modes" }, h("legend", { text: "Resume tailoring" }),
+      modes.map(([key, label, hint], i) => h("label", { class: "set-mode" }, radios[i], h("b", { text: label }), h("span", { class: "muted", text: hint })))),
+    h("p", { class: "muted", text: "There is no other mode: tailoring never adds skills, employers, dates or numbers you don't have, and nothing is ever sent or submitted for you." }),
+    h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save" })),
+  ];
+};
+
+SETTINGS_RENDER.morning = async () => {
+  const r = await attempt(() => api("settings"));
+  if (!r) return null;
+  const sch = r.schedule;
+  const time = h("input", { type: "time", value: sch.time, "aria-label": "Time" });
+  const set = async (on) => {
+    const s = await attempt(() => api("daily/schedule", { on, time: time.value }));
+    if (!s) return;
+    toast(s.on ? `Morning run on: ${s.days} at ${s.time}` : "Morning run off");
+    showSettings("morning");
+    if (!$("today").hidden) loadToday();
+  };
+  return [
+    h("div", { class: "conn-row" }, statusDot(sch.on, `On: ${sch.days} at ${sch.time}`, "Off")),
+    h("p", { class: "muted", text: "Every weekday your Mac refreshes Explore, runs your saved searches, scores new jobs and tailors the best ones (if tailoring is on), checks Gmail if it's connected, then shows a notification. It never applies to anything. If the Mac is asleep then, it runs when it wakes." }),
+    field("Time", time),
+    h("div", { class: "dlg-actions" },
+      sch.on && h("button", { class: "ghost", onclick: () => set(false), text: "Turn off" }),
+      h("button", { class: "primary", onclick: () => set(true), text: sch.on ? "Save" : "Turn on" })),
+  ];
+};
+
+SETTINGS_RENDER.answers = async () => {
+  const r = await attempt(() => api("answers"));
+  if (!r) return null;
+  const inputs = new Map();
+  const save = async () => {
+    const answers = Object.fromEntries([...inputs].map(([k, el]) => [k, el.value]));
+    if (await attempt(() => api("answers", { answers }))) toast("Saved your answers");
+  };
+  return [
+    h("p", { class: "muted", text: "The Apply helper fills these in where a form asks. Leave a box empty to answer that question yourself each time. Demographic questions are always left to you." }),
+    h("div", { class: "answers" }, r.fields.map((f) => {
+      const input = h("input", { type: "text", value: f.value, placeholder: f.hint || "" });
+      inputs.set(f.key, input);
+      return h("label", {}, h("span", { text: f.label }), input);
+    })),
+    h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save answers" })),
+  ];
+};
+
+function adzunaSection(az) {
+  return [
+    h("h3", { text: "Adzuna (optional, for Explore)" }),
+    h("div", { class: "conn-row" },
+      statusDot(az.ready, `Key saved (ends in ${az.app_id_end}); ${az.calls_left} of ${az.call_limit} calls left`, "No key")),
+    h("p", { class: "muted", text: "Your own free Adzuna key adds one broad search to Explore refreshes, within the call budget you set. The key stays in ~/JobHunt/adzuna.json and is never shown again." }),
+    h("div", { class: "dlg-actions" }, h("button", { class: "secondary", onclick: adzunaSettings, text: az.ready ? "Change key or budget…" : "Add a key…" })),
+  ];
+}
+
 SETTINGS_RENDER.connections = async () => {
   const r = await attempt(() => api("connections"));
   if (!r) return null;
@@ -569,6 +697,7 @@ SETTINGS_RENDER.connections = async () => {
       h("li", {}, "Claude Desktop: in Terminal, run ", cmdBox(c.install), "then quit and reopen Claude Desktop. (Your other Claude servers are kept; the old settings file is saved as .bak.)"),
       h("li", {}, "Claude Code: run this once ", cmdBox(c.code_command))),
     h("p", { class: "muted", text: `Tools Claude gets: ${c.tools.join(", ")}.` }),
+    ...adzunaSection(r.adzuna),
   ];
 };
 
@@ -1063,6 +1192,7 @@ $("dlg-adzuna").addEventListener("close", async () => {
   $("az-key").value = "";
   const r = await attempt(() => api("adzuna", body));
   if (r) { toast(v === "forget" ? "Adzuna key removed" : r.ready ? "Adzuna key saved on this Mac" : "Saved"); loadExplore(); }
+  if ($("dlg-settings").open && settingsUi.tab === "connections") showSettings("connections");
 });
 
 // --- company career pages -------------------------------------------------------------
