@@ -175,6 +175,14 @@ def scrape_rows(**_: Any) -> list[dict[str, Any]]:
 
 
 @pytest.fixture(autouse=True)
+def no_linkedin_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LinkedIn searches wait a few seconds between them; tests don't."""
+    from jobhunt import search
+
+    monkeypatch.setattr(search, "LINKEDIN_PAUSE", (0.0, 0.0))
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests use fake fetchers only: any real web request fails loudly."""
     import requests

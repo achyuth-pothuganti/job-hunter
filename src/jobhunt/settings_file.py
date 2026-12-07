@@ -30,6 +30,14 @@ def _words(value: Any, *, most: int = 60, longest: int = 80) -> list[str]:
     return out
 
 
+def _sites(value: Any) -> list[str]:
+    picked = [v.lower() for v in _words(value, most=len(config.SITES))]
+    unknown = [v for v in picked if v not in config.SITES]
+    if unknown or not picked:
+        raise ValueError("one or more of: " + ", ".join(config.SITES))
+    return picked
+
+
 def _flag(value: Any) -> bool:
     if isinstance(value, bool):
         return value
@@ -67,6 +75,7 @@ EDITABLE: dict[str, Callable[[Any], Any]] = {
     "exclude_title_words": _words,
     "exclude_companies": _words,
     "hours_old": _number(1, 24 * 30),
+    "sites": _sites,
     # Apply rules
     "min_ats_to_apply": _number(0, 100),
     "apply_on": _one_of("all", "required"),

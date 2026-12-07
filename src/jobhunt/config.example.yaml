@@ -9,7 +9,9 @@ locations:
 
 remote_only: false          # true: only clearly remote jobs (hybrid and on-site are dropped)
 job_type: ""                # "" for any, or: contract, fulltime, parttime, temporary, internship
-sites: [indeed, linkedin]   # also possible: dice, glassdoor, zip_recruiter, google
+sites: [indeed, linkedin]   # also possible: dice, glassdoor, zip_recruiter, google.
+                            # LinkedIn (no login): at most 8 searches a run, 50 results each,
+                            # a few seconds apart; it stops for the run on "too many requests"
 country: usa                # Indeed/Glassdoor country, e.g. usa, india, uk, canada
 hours_old: 72               # only jobs posted in the last N hours
 results_per_search: 25      # per site, per search term, per location

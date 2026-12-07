@@ -5,9 +5,12 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import random
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any
 
 from jobhunt.config import Config
@@ -18,12 +21,20 @@ log = logging.getLogger(__name__)
 Scraper = Callable[..., Any]  # jobspy.scrape_jobs, or a fake in tests
 
 
+# LinkedIn (through JobSpy, no login): it blocks quickly, so it is asked little and slowly.
+LINKEDIN_SEARCHES = 8  # most LinkedIn searches (term x location) in one run
+LINKEDIN_RESULTS = 50  # most results per LinkedIn search
+LINKEDIN_PAUSE = (3.0, 6.0)  # seconds between LinkedIn searches, at random
+LINKEDIN_BLOCKED = "LinkedIn says too many requests, try again later"
+
+
 @dataclass(slots=True)
 class SearchReport:
     found: int = 0
     kept: list[Job] = field(default_factory=list)
     dropped: dict[str, int] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    seen_urls: set[str] = field(default_factory=set)  # the same job from two searches
 
 
 def _clean(value: Any) -> Any:
@@ -173,10 +184,23 @@ def find_jobs(
     from jobhunt import sources
 
     report = SearchReport()
-    jobspy_sites = [s for s in cfg.sites if s != "dice"]
+    jobspy_sites = [s for s in cfg.sites if s not in ("dice", "linkedin")]
     if jobspy_sites:
         say(f"Searching {', '.join(jobspy_sites)}...")
         _search_jobspy(cfg, jobspy_sites, scrape, report)
+    if "linkedin" in cfg.sites:
+        say("Searching LinkedIn (slowly: it blocks quick searches)...")
+        for row, label in linkedin_rows(
+            cfg, scrape, report.errors, results=min(cfg.results_per_search, LINKEDIN_RESULTS)
+        ):
+            job, yearly = row_to_job(row, label)
+            reason = linkedin_reason(job, cfg)
+            if reason and job.url not in report.seen_urls:
+                report.seen_urls.add(job.url)
+                report.found += 1
+                report.dropped[reason] = report.dropped.get(reason, 0) + 1
+                continue
+            _keep_or_drop(job, label, yearly, cfg, report)
     extra = {"fetch": fetch} if fetch else {}
     if "dice" in cfg.sites:
         say("Searching Dice...")
@@ -192,6 +216,9 @@ def find_jobs(
 def _keep_or_drop(
     job: Job, label: str, yearly: float | None, cfg: Config, report: SearchReport
 ) -> None:
+    if job.url in report.seen_urls:
+        return
+    report.seen_urls.add(job.url)
     report.found += 1
     job.search = label
     reason = drop_reason(job, yearly, cfg)
@@ -217,7 +244,7 @@ def _search_jobspy(
                         search_term=term,
                         location=place,
                         is_remote=cfg.remote_only,
-                        # Indeed and Glassdoor filter by these; LinkedIn ignores them
+                        # Indeed and Glassdoor filter by all three
                         job_type=cfg.job_type or None,
                         results_wanted=cfg.results_per_search,
                         hours_old=cfg.hours_old,
@@ -241,3 +268,92 @@ def _rows(frame: Any) -> Iterable[Mapping[str, Any]]:
     if hasattr(frame, "to_dict"):
         return frame.to_dict("records")
     return frame
+
+
+# --- LinkedIn ----------------------------------------------------------------------------
+
+
+def linkedin_args(cfg: Config, term: str, place: str, results: int) -> dict[str, Any]:
+    """One LinkedIn search. LinkedIn takes only one kind of filter at a time (age, Easy
+    Apply, or job type with remote), and the JobSpy installed here applies only the age one
+    there (it ignores job type and remote for LinkedIn), so: the age filter, never mixed.
+    Remote, contract, US and age are then checked again with our own rules."""
+    return {
+        "site_name": ["linkedin"],
+        "search_term": term,
+        "location": place,
+        "results_wanted": min(results, LINKEDIN_RESULTS),
+        "hours_old": cfg.hours_old or None,
+        "country_indeed": cfg.country,
+        "fetch_description": True,  # the full text (one more page per job)
+        "description_format": "markdown",
+        "enforce_annual_salary": False,
+        "verbose": 0,
+    }
+
+
+def _blocked(messages: list[str]) -> bool:
+    return any(re.search(r"\b429\b|too many requests|blocked", m, re.I) for m in messages)
+
+
+def linkedin_rows(
+    cfg: Config,
+    scrape: Scraper | None,
+    errors: list[str],
+    *,
+    results: int = LINKEDIN_RESULTS,
+    terms: list[str] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[tuple[Mapping[str, Any], str]]:
+    """LinkedIn results, (row, label), at most LINKEDIN_SEARCHES searches with a pause of a
+    few seconds between them. When LinkedIn says too many requests (HTTP 429) it stops for
+    this run and says so; it never tries again in a loop."""
+    if scrape is None:
+        from jobspy import scrape_jobs as scrape
+
+    pairs = [(t, p) for t in (terms or cfg.search_terms) for p in (cfg.locations or [""])]
+    if len(pairs) > LINKEDIN_SEARCHES:
+        errors.append(
+            f"LinkedIn: only the first {LINKEDIN_SEARCHES} of {len(pairs)} searches "
+            "(search term x location) are run, to stay under its limits"
+        )
+    for n, (term, place) in enumerate(pairs[:LINKEDIN_SEARCHES]):
+        if n:
+            sleep(random.uniform(*LINKEDIN_PAUSE))
+        label = f"{term} / {place}" if place else term
+        said: list[str] = []
+        try:
+            with _jobspy_messages(said, f"{label} (LinkedIn)"):
+                frame = scrape(**linkedin_args(cfg, term, place, results))
+        except Exception as exc:
+            said.append(f"{label} (LinkedIn): {exc}")
+            frame = None
+        rows = list(_rows(frame))
+        yield from ((row, label) for row in rows)
+        if _blocked(said):
+            errors.append(LINKEDIN_BLOCKED)
+            return
+        errors += said
+
+
+def too_old(posted: str | None, hours: int, today: date | None = None) -> bool:
+    """Posted before the last `hours` (by day: job boards give the date only)."""
+    if not posted or not hours:
+        return False
+    try:
+        day = date.fromisoformat(str(posted)[:10])
+    except ValueError:
+        return False
+    return day < (today or date.today()) - timedelta(days=math.ceil(hours / 24))
+
+
+def linkedin_reason(job: Job, cfg: Config, today: date | None = None) -> str | None:
+    """Our own checks for a LinkedIn result, which may ignore its filters: age and US (remote
+    and contract are checked for every site by drop_reason)."""
+    from jobhunt.explore import open_to_us
+
+    if too_old(job.date_posted, cfg.hours_old, today):
+        return f"older than {cfg.hours_old} hours"
+    if cfg.country.lower() in ("usa", "us") and not open_to_us(job.location or ""):
+        return "not in the US"
+    return None

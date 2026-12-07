@@ -582,7 +582,11 @@ SETTINGS_RENDER.search = async () => {
   const titles = h("input", { type: "text", value: listText(v.exclude_title_words) });
   const companies = h("input", { type: "text", value: listText(v.exclude_companies) });
   const hours = numberBox(v.hours_old, 1, 720);
+  const SITE_NAMES = [["indeed", "Indeed"], ["linkedin", "LinkedIn"], ["dice", "Dice"], ["glassdoor", "Glassdoor"]];
+  const siteBoxes = SITE_NAMES.map(([key]) => checkbox((v.sites || []).includes(key)));
+  const otherSites = (v.sites || []).filter((s) => !SITE_NAMES.some(([key]) => key === s));
   const save = () => saveSettings({
+    sites: [...SITE_NAMES.filter((_, i) => siteBoxes[i].checked).map(([key]) => key), ...otherSites],
     search_terms: listOf(terms.value),
     remote_only: remote.checked,
     job_type: contract.checked ? "contract" : (v.job_type === "contract" ? "" : v.job_type),
@@ -599,6 +603,9 @@ SETTINGS_RENDER.search = async () => {
     field("Skip titles with these words", titles, "Comma separated, e.g. senior, lead, manager"),
     field("Skip these companies", companies, "Comma separated"),
     field("Only jobs posted in the last (hours)", hours),
+    h("div", { class: "set-field" }, h("span", { text: "Job sites" }),
+      h("div", { class: "set-row" }, ...SITE_NAMES.map(([, name], i) => h("label", { class: "toggle" }, siteBoxes[i], ` ${name}`))),
+      h("small", { class: "muted", text: "LinkedIn is searched without logging in, slowly: at most 8 searches a run (search term \u00d7 location), 50 results each, a few seconds apart. It often says \u201ctoo many requests\u201d (then it stops until the next run) and doesn't filter remote or contract itself, so Job Hunter checks those afterwards. Company career pages are always checked." })),
     h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save" })),
   ];
 };

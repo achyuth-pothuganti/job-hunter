@@ -69,6 +69,8 @@ PORTAL_IDS = {
 }
 SLUG_ID = r"[a-z0-9_.-]+"
 RESUME_MODES = ("honest", "off")  # there is no other mode: tailoring never invents anything
+# Job sites a saved search can use: JobSpy's (no login) and Dice (its public results page).
+SITES = ("indeed", "linkedin", "glassdoor", "dice", "zip_recruiter", "google")
 JOB_TYPES = ("", "contract", "fulltime", "parttime", "temporary", "internship")
 
 
