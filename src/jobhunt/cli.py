@@ -8,6 +8,7 @@ import subprocess
 import sys
 import textwrap
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 from jobhunt import config
@@ -264,6 +265,40 @@ def cmd_ui(args: argparse.Namespace) -> None:
     serve(port=args.port, open_browser=not args.no_open)
 
 
+def cmd_daily(args: argparse.Namespace) -> None:
+    from jobhunt import daily, explore
+
+    app, llm = _app(args)
+    listings = explore.ListingStore(explore.store_path(app.cfg))
+    app.say = lambda _m: None  # the run says what matters itself
+    print(f"Morning run {datetime.now():%Y-%m-%d %H:%M}")
+    try:
+        report = daily.run(app, listings, find_jobs=not args.explore_only)
+    finally:
+        listings.close()
+        app.close()
+    print(report.headline())
+    if llm.total_cost_usd:
+        print(f"Claude usage: ${llm.total_cost_usd:.2f}")
+    if args.notify:
+        daily.notify(report.headline())
+
+
+def cmd_schedule(args: argparse.Namespace) -> None:
+    from jobhunt import daily
+
+    if args.action == "on":
+        st = daily.schedule_on(config.load(), args.at)
+    elif args.action == "off":
+        st = daily.schedule_off()
+    else:
+        st = daily.schedule_status()
+    if st["on"]:
+        print(f"Morning run: on, {st['days']} at {st['time']} (log: ~/JobHunt/daily.log)")
+    else:
+        print("Morning run: off. Turn it on with: jobhunt schedule on --at 07:30")
+
+
 def cmd_sheet(args: argparse.Namespace) -> None:
     app, _ = _app(args)
     path = app.export()
@@ -324,6 +359,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8790)
     s.add_argument("--no-open", action="store_true", help="don't open the browser")
     s.set_defaults(fn=cmd_ui)
+    s = sub.add_parser(
+        "daily", help="the morning run: refresh Explore, run your searches, sum up what's waiting"
+    )
+    s.add_argument("--explore-only", action="store_true", help="skip the searches (no AI)")
+    s.add_argument("--notify", action="store_true", help="show a macOS notification when done")
+    s.set_defaults(fn=cmd_daily)
+    s = sub.add_parser("schedule", help="run the morning run by itself every weekday (macOS)")
+    s.add_argument("action", choices=("on", "off", "status"), nargs="?", default="status")
+    s.add_argument("--at", default="07:30", help="time of day, HH:MM (default 07:30)")
+    s.set_defaults(fn=cmd_schedule)
     s = sub.add_parser("sheet", help="rebuild and open the spreadsheet")
     s.add_argument("--no-open", action="store_true")
     s.set_defaults(fn=cmd_sheet)
@@ -343,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         LLMError,
         PostingError,
         ApplyBlocked,
+        RuntimeError,
     ) as exc:
         msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"jobhunt: {msg}", file=sys.stderr)

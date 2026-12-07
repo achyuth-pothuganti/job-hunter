@@ -18,7 +18,8 @@
       </div>
     </div>
     <nav class="views" aria-label="View">
-      <button class="view on" id="v-board" aria-pressed="true">My board</button>
+      <button class="view on" id="v-today" aria-pressed="true">Today</button>
+      <button class="view" id="v-board" aria-pressed="false">My board</button>
       <button class="view" id="v-explore" aria-pressed="false">Explore</button>
     </nav>
     <div class="filters" id="board-filters">
@@ -38,7 +39,9 @@
   <div class="rules" id="rules"></div>
   <div class="task" id="task" hidden></div>
 
-  <main class="board" id="board" aria-label="Job board"></main>
+  <main class="today" id="today" aria-label="Today"></main>
+
+  <main class="board" id="board" aria-label="Job board" hidden></main>
 
   <main class="explore" id="explore" aria-label="Explore listings" hidden>
     <aside class="ex-side" aria-label="Filters">

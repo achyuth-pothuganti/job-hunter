@@ -29,8 +29,31 @@ Needs Claude Code (`claude`) signed in. Scoring and tailoring cost about $0.02-0
 jobhunt ui        # opens http://127.0.0.1:8790 (this Mac only)
 ```
 
-Your jobs as cards in pipeline columns: **To review → Ready → Applied → Interviewing →
-Offer** (and Closed). Drag a card to change its status. Click one for the details:
+It opens on **Today**, then **My board** and **Explore**.
+
+### Today (what to do now, in order)
+
+1. **Follow up**: applications with no answer 5 working days after you applied. *Write
+   email* opens a short draft in your mail app (when the posting gave a recruiter email;
+   otherwise *Copy a note*); you edit and send it. Then *I followed up* (next check in 5
+   working days), *They replied*, or *Wait 3 days*. After two follow-ups it offers *Close it*.
+2. **Apply now**: jobs that meet your ATS rule, newest postings first.
+3. **Almost there**: within 10 points of your minimum, with what's missing: keywords already
+   on your resume (a re-tailor fixes those) and ones that aren't (add only if true).
+4. **Good fits, not tailored yet**, and **New in Explore** since yesterday.
+5. **What's working**: applications, answers, answer rate and interviews per source.
+
+**Morning run**: *Run it now*, or *Turn on…* to have your Mac do it every weekday at a
+time you pick (from the terminal: `jobhunt schedule on --at 07:30`). It refreshes Explore,
+runs your saved searches, scores and tailors the best new jobs (about the same Claude usage
+as *Find jobs*), then shows a notification such as "3 ready to apply, 1 follow-up due". It
+never applies to anything. If the Mac is asleep then, it runs when it wakes. Log:
+`~/JobHunt/daily.log`. Turn it off with `jobhunt schedule off`.
+
+### My board
+
+Your jobs as cards in pipeline columns: **To review → Ready → Applied → Replied →
+Interviewing → Offer** (and Closed). Drag a card to change its status. Click one for the details:
 
 - **Fit** (how well it suits your experience) and **ATS match** against your minimum
 - **Keyword chips**: green = in the tailored resume, orange = on your resume but not in this
@@ -91,7 +114,9 @@ It listens on 127.0.0.1 only, and its API needs a key that only the page it serv
 | `jobhunt list` | Best matches first |
 | `jobhunt show 12` | Fit reasons, watch-outs, missing keywords, ATS score, recruiter contact |
 | `jobhunt apply 12` | Opens the job and your tailored resume; you submit; it records the date. Refused below `min_ats_to_apply` |
-| `jobhunt mark 12 interviewing --note "Call Tue 3pm"` | Statuses: applied, interviewing, offer, rejected, not_interested, closed |
+| `jobhunt mark 12 interviewing --note "Call Tue 3pm"` | Statuses: applied, replied, interviewing, offer, rejected, not_interested, closed |
+| `jobhunt daily` | The morning run once (`--explore-only` skips the searches and uses no AI) |
+| `jobhunt schedule on --at 07:30` | Run it every weekday by itself (`off`, or no word for its status) |
 | `jobhunt note 12 "Referred by Priya"` | Add a note |
 | `jobhunt tailor 12` | Tailor for one specific job (even a low-scoring one) |
 | `jobhunt sheet` | Open the spreadsheet |

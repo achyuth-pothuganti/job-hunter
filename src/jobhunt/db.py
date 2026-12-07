@@ -13,13 +13,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-# new -> scored -> ready (resume tailored) -> applied -> interviewing -> offer
+# new -> scored -> ready (resume tailored) -> applied -> replied -> interviewing -> offer
 # Side exits: skipped (low fit, set automatically), not_interested, rejected, closed.
 STATUSES = (
     "new",
     "scored",
     "ready",
     "applied",
+    "replied",
     "interviewing",
     "offer",
     "rejected",
@@ -61,6 +62,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     ats_notes       TEXT,
     status          TEXT NOT NULL DEFAULT 'new',
     applied         TEXT,
+    follow_up       TEXT,
+    follow_ups      INTEGER NOT NULL DEFAULT 0,
+    replied         TEXT,
+    interviewed     TEXT,
     notes           TEXT,
     updated         TEXT NOT NULL
 );
@@ -72,6 +77,10 @@ ADDED_COLUMNS = {
     "preferred": "TEXT NOT NULL DEFAULT '[]'",
     "job_type": "TEXT",
     "ats_required": "INTEGER",
+    "follow_up": "TEXT",  # when to follow up on an application with no reply
+    "follow_ups": "INTEGER NOT NULL DEFAULT 0",
+    "replied": "TEXT",  # first answer of any kind (reply, interview, rejection)
+    "interviewed": "TEXT",
 }
 
 JSON_FIELDS = ("keywords", "preferred", "missing")
@@ -109,6 +118,10 @@ class Job:
     ats_notes: str | None = None
     status: str = "new"
     applied: str | None = None
+    follow_up: str | None = None
+    follow_ups: int = 0
+    replied: str | None = None
+    interviewed: str | None = None
     notes: str | None = None
     updated: str | None = None
     dedupe_key: str | None = None

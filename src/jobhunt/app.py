@@ -11,7 +11,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from jobhunt import ats, resume, scoring, sheet
+from jobhunt import ats, resume, scoring, sheet, tracking
 from jobhunt.config import Config
 from jobhunt.db import Job, JobStore
 from jobhunt.explore import Listing
@@ -334,11 +334,28 @@ class App:
         if status == "applied" and job.status != "applied":
             self.check_can_apply(job)
         values: dict[str, Any] = {"status": status}
-        if status == "applied" and not job.applied:
-            values["applied"] = date.today().isoformat()
+        values |= tracking.status_changes(job, status, date.today())
         if note:
             values["notes"] = f"{job.notes}\n{note}" if job.notes else note
         self.store.update(job_id, **values)
+        self.export()
+        return self.require(job_id)
+
+    def followed_up(self, job_id: int, *, snooze_days: int = 0) -> Job:
+        """You followed up (or want to wait a few more days): set the next date."""
+        job = self.require(job_id)
+        if job.status != "applied":
+            raise ValueError(f"#{job_id} isn't waiting for an answer.")
+        today = date.today()
+        if snooze_days:
+            nxt = tracking.add_business_days(today, snooze_days)
+            self.store.update(job_id, follow_up=nxt.isoformat())
+            return self.require(job_id)
+        count = job.follow_ups + 1
+        nxt = tracking.add_business_days(today, tracking.FOLLOW_UP_DAYS)
+        note = f"{today:%b} {today.day}: followed up ({count})"
+        notes = f"{job.notes}\n{note}" if job.notes else note
+        self.store.update(job_id, follow_ups=count, follow_up=nxt.isoformat(), notes=notes)
         self.export()
         return self.require(job_id)
 

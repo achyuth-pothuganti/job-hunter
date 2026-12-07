@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt import config, explore, fill, resume
+from jobhunt import config, daily, explore, fill, resume, today, tracking
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
@@ -146,6 +146,9 @@ def card(job: Job, cfg: config.Config) -> dict[str, Any]:
         and (score or 0) >= cfg.min_ats_to_apply
         and (score is not None or not cfg.min_ats_to_apply),
         "has_contact": bool(job.recruiter_email or job.recruiter_phone),
+        "follow_up": (due := tracking.follow_up_due(job)) and due.isoformat(),
+        "follow_ups": job.follow_ups,
+        "replied": job.replied,
     }
 
 
@@ -251,6 +254,8 @@ class Board:
         self._lock = threading.RLock()  # the board's own App: one request at a time
         self.tasks = Tasks(self._task_app)
         self.listings = explore.ListingStore(explore.store_path(cfg))
+        self.launch_agents: Path | None = None  # tests: a temporary folder
+        self.launchctl: daily.Runner = daily._launchctl
 
     def _task_app(self) -> tuple[App, ClaudeCLI | None]:
         ask = self._ask_factory()
@@ -273,6 +278,16 @@ class Board:
                     return detail(self._job(job_id), self.app)
                 case "POST", ["jobs", job_id, "status"]:
                     return self.set_status(self._job(job_id), body)
+                case "POST", ["jobs", job_id, "followup"]:
+                    return self.follow_up(self._job(job_id), body)
+                case "GET", ["today"]:
+                    return today.build(
+                        self.app, self.listings, schedule=daily.schedule_status(self.launch_agents)
+                    )
+                case "POST", ["daily", "run"]:
+                    return self.daily_run()
+                case "POST", ["daily", "schedule"]:
+                    return self.daily_schedule(body)
                 case "POST", ["jobs", job_id, "note"]:
                     return self.add_note(self._job(job_id), body)
                 case "POST", ["jobs", job_id, "apply"]:
@@ -357,6 +372,43 @@ class Board:
         assert job.id is not None
         stamped = f"{datetime.now():%b %d}: {note[:2000]}"
         return detail(self.app.mark(job.id, job.status, stamped), self.app)
+
+    def follow_up(self, job: Job, body: dict[str, Any]) -> dict[str, Any]:
+        """You followed up, or want to wait: {"action": "done"} or {"action": "snooze"}."""
+        assert job.id is not None
+        action = body.get("action")
+        if action not in ("done", "snooze"):
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Say done or snooze.")
+        try:
+            updated = self.app.followed_up(job.id, snooze_days=3 if action == "snooze" else 0)
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
+        return detail(updated, self.app)
+
+    # --- the morning run -----------------------------------------------------------------
+
+    def daily_run(self) -> dict[str, Any]:
+        def work(app: App, task: Task) -> dict[str, Any]:
+            report = daily.run(app, self.listings, fetch=self._fetch, say=task.messages.append)
+            task.messages += report.lines[:1]  # the headline; the rest was said as it ran
+            if not report.ok:
+                raise ValueError("the morning run didn't finish; see the messages above")
+            return {"today": True}
+
+        return self._start("Morning run", work)
+
+    def daily_schedule(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if body.get("on"):
+                return daily.schedule_on(
+                    self.cfg,
+                    str(body.get("time") or daily.DEFAULT_TIME),
+                    agents=self.launch_agents,
+                    run=self.launchctl,
+                )
+            return daily.schedule_off(agents=self.launch_agents, run=self.launchctl)
+        except (ValueError, RuntimeError) as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
 
     def apply(self, job: Job) -> dict[str, Any]:
         """Check your rule, show the resume in Finder; the page opens the posting itself."""

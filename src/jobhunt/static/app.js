@@ -6,7 +6,8 @@ const KEY = document.querySelector('meta[name="jobhunt-key"]').content;
 const COLUMNS = [
   { id: "review", name: "To review", hint: "scored, not tailored", statuses: ["new", "scored"], drop: "scored" },
   { id: "ready", name: "Ready", hint: "resume tailored", statuses: ["ready"], drop: "ready" },
-  { id: "applied", name: "Applied", hint: "you submitted", statuses: ["applied"], drop: "applied" },
+  { id: "applied", name: "Applied", hint: "waiting for an answer", statuses: ["applied"], drop: "applied" },
+  { id: "replied", name: "Replied", hint: "they got back to you", statuses: ["replied"], drop: "replied" },
   { id: "interviewing", name: "Interviewing", statuses: ["interviewing"], drop: "interviewing" },
   { id: "offer", name: "Offer", statuses: ["offer"], drop: "offer" },
   { id: "closed", name: "Closed", hint: "skipped, rejected, passed", statuses: ["skipped", "rejected", "not_interested", "closed"], drop: "not_interested", optional: true },
@@ -100,6 +101,7 @@ function schedulePoll() {
     lastTaskSeen = null;
     const r = state.task.result || {};
     if (state.task.state === "done") toast(`${state.task.label}: done`);
+    if (!$("today").hidden) loadToday();
     if (!$("explore").hidden) loadExplore();
     else if (r.job_id) select(r.job_id);
     else if (state.selected) select(state.selected);
@@ -189,7 +191,7 @@ function cardEl(j) {
     ),
     h("div", { class: "foot" }, fitPill(j), atsPill(j),
       j.has_contact && h("span", { title: "Recruiter contact in the posting", text: "✉" }),
-      h("span", { class: "right", text: j.applied ? `applied ${j.applied}` : j.site || "" })),
+      h("span", { class: `right${j.follow_up && j.follow_up <= todayIso() ? " due" : ""}`, text: j.follow_up ? (j.follow_up <= todayIso() ? "follow up now" : `follow up ${shortDay(j.follow_up)}`) : j.applied ? `applied ${j.applied}` : j.site || "" })),
   );
   return el;
 }
@@ -225,6 +227,25 @@ async function setStatus(id, status) {
   toast(`#${id} → ${status.replace("_", " ")}`);
   await refresh();
   if (state.selected === id) renderDrawer(d);
+  if (!$("today").hidden) loadToday();
+}
+
+async function followUp(id, action) {
+  const d = await attempt(() => api(`jobs/${id}/followup`, { action }));
+  if (!d) return;
+  toast(action === "done" ? `#${id}: noted; next check ${shortDay(d.follow_up)}` : `#${id}: check again ${shortDay(d.follow_up)}`);
+  await refresh();
+  if (state.selected === id) renderDrawer(d);
+  if (!$("today").hidden) loadToday();
+}
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function shortDay(iso) {
+  if (!iso) return "";
+  return new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
 // --- drawer --------------------------------------------------------------------------
@@ -269,7 +290,14 @@ function renderDrawer(d) {
       d.salary && h("span", { class: "chip", text: d.salary }),
       d.location && h("span", { class: "chip", text: d.location }),
       d.date_posted && h("span", { class: "chip", text: `posted ${d.date_posted}` }),
+      d.applied && h("span", { class: "chip on", text: `applied ${d.applied}` }),
+      d.replied && h("span", { class: "chip on", text: `answer ${d.replied}` }),
     ),
+    d.status === "applied" && d.follow_up && h("div", { class: "follow" },
+      h("span", { text: d.follow_up <= todayIso() ? "No answer yet: time to follow up." : `No answer yet. Follow up ${shortDay(d.follow_up)}.` }),
+      d.follow_ups > 0 && h("span", { class: "muted", text: ` Followed up ${d.follow_ups}×.` }),
+      h("button", { class: "ghost small", onclick: () => followUp(d.id, "done"), text: "I followed up" }),
+      h("button", { class: "ghost small", onclick: () => setStatus(d.id, "replied"), text: "They replied" })),
     h("div", { class: "d-actions" },
       statusSel,
       h("button", { class: "secondary", disabled: busy, onclick: () => runTask(`jobs/${d.id}/tailor`), text: d.has_resume ? "Re-tailor resume" : "Tailor resume" }),
@@ -578,16 +606,179 @@ for (const id of ["q", "f-remote", "f-contract", "f-closed"]) $(id).addEventList
 const ex = { data: null, days: 0, sources: new Set(), picked: new Set(), open: new Set(), limit: 200, loaded: false };
 const DAY_CHOICES = [[0, "Any time"], [1, "24 h"], [3, "3 days"], [7, "7 days"], [14, "14 days"]];
 
+// --- Today: what to do now, in order -------------------------------------------------
+let todayData = null;
+
+async function loadToday() {
+  const d = await attempt(() => api("today"));
+  if (!d) return;
+  todayData = d;
+  renderToday();
+}
+
+function ago(n) {
+  if (n === null || n === undefined) return "";
+  return n === 0 ? "posted today" : n === 1 ? "posted yesterday" : `posted ${n} days ago`;
+}
+
+function jobLine(i, ...extra) {
+  return h("div", { class: "t-main" },
+    h("button", { class: "linkish", onclick: () => select(i.id), text: i.title }),
+    h("div", { class: "sub", text: [i.company, `#${i.id}`, i.source].filter(Boolean).join(" · ") }),
+    h("div", { class: "chips" },
+      i.score !== null && i.score !== undefined && h("span", { class: `pill ${i.score >= todayData.min_ats ? "good" : "warn"}`, text: `ATS ${i.score}` }),
+      i.fit !== null && i.fit !== undefined && h("span", { class: "pill", text: `Fit ${i.fit}` }),
+      i.salary && h("span", { class: "chip", text: i.salary }),
+      i.posted_days !== null && i.posted_days !== undefined && h("span", { class: `chip${i.posted_days <= 2 ? " on" : ""}`, text: ago(i.posted_days) }),
+      ...extra));
+}
+
+function tSection(title, hint, count, shown, rows, empty) {
+  return h("section", { class: "t-sec" },
+    h("div", { class: "t-head" },
+      h("h2", {}, title, count ? h("span", { class: "count", text: count }) : null),
+      hint && h("span", { class: "muted", text: hint })),
+    rows.length ? h("div", { class: "t-rows" }, rows) : h("div", { class: "muted t-empty", text: empty }),
+    count > shown && h("div", { class: "muted t-more", text: `…and ${count - shown} more on My board` }));
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast("Copied: paste it into your message"); }
+  catch { toast("Couldn't copy; select the text in the job's notes instead", true); }
+}
+
+function mailto(i) {
+  const to = encodeURIComponent(i.recruiter_email).replace("%40", "@");
+  return `mailto:${to}?subject=${encodeURIComponent(i.draft.subject)}&body=${encodeURIComponent(i.draft.body)}`;
+}
+
+function renderToday() {
+  const d = todayData;
+  const busy = state.task && state.task.state === "running";
+  const s = d.stats.total;
+  const m = d.morning;
+  const sch = d.schedule;
+
+  const morning = h("div", { class: "t-morning" },
+    h("div", {},
+      h("b", { text: sch.on ? `Morning run: ${sch.days} at ${sch.time}` : "Morning run: off" }),
+      h("div", { class: "muted", text: m ? `Last run ${m.at.replace("T", " ").slice(0, 16)}: ${m.headline}` : "Not run yet. It refreshes Explore, runs your saved searches, then scores and tailors the best new jobs." })),
+    h("div", { class: "t-actions" },
+      h("button", { class: "secondary", disabled: busy, onclick: () => runTask("daily/run"), text: "Run it now" }),
+      h("button", { class: "ghost", onclick: scheduleDialog, text: sch.on ? "Change…" : "Turn on…" })));
+
+  const statBox = (n, label) => h("div", { class: "stat" }, h("b", { text: n }), h("span", { text: label }));
+  const stats = h("div", { class: "t-stats" },
+    statBox(s.this_week, "applied this week"),
+    statBox(s.waiting, "waiting for an answer"),
+    statBox(s.applied ? `${s.rate}%` : "–", `answered (${s.answered} of ${s.applied})`),
+    statBox(s.interviews, "interviews"));
+
+  const follow = d.follow_up.map((i) => h("div", { class: "t-row" },
+    jobLine(i, h("span", { class: "chip warn", text: `applied ${i.days_waiting} days ago${i.follow_ups ? `, followed up ${i.follow_ups}×` : ""}` })),
+    h("div", { class: "t-btns" },
+      i.give_up
+        ? h("button", { class: "secondary small", onclick: () => setStatus(i.id, "closed"), title: "No answer after two follow-ups", text: "Close it" })
+        : i.recruiter_email
+          ? h("a", { class: "btn secondary small", href: mailto(i), onclick: () => toast("Your mail app opened a draft. Edit it and press Send yourself, then click I followed up."), text: "Write email" })
+          : h("button", { class: "secondary small", onclick: () => copyText(i.draft.body), title: "For LinkedIn, the site's message box or an email", text: "Copy a note" }),
+      h("button", { class: "ghost small", onclick: () => followUp(i.id, "done"), text: "I followed up" }),
+      h("button", { class: "ghost small", onclick: () => setStatus(i.id, "replied"), text: "They replied" }),
+      h("button", { class: "ghost small", onclick: () => followUp(i.id, "snooze"), text: "Wait 3 days" }))));
+
+  const ready = d.ready.map((i) => h("div", { class: "t-row" },
+    jobLine(i),
+    h("div", { class: "t-btns" },
+      h("button", { class: "primary small", disabled: busy, onclick: () => startApply(i), text: "Apply…" }),
+      h("button", { class: "ghost small", onclick: () => select(i.id), text: "Details" }))));
+
+  const almost = d.almost.map((i) => h("div", { class: "t-row" },
+    jobLine(i, h("span", { class: "chip", text: `needs ${d.min_ats}` })),
+    h("div", { class: "t-btns" },
+      i.retailor.length > 0 && h("button", { class: "secondary small", disabled: busy, onclick: () => runTask(`jobs/${i.id}/tailor`), text: "Re-tailor" }),
+      h("button", { class: "ghost small", onclick: () => select(i.id), text: "Details" }),
+      h("button", { class: "ghost small", onclick: () => setStatus(i.id, "not_interested"), text: "Skip" })),
+    h("div", { class: "t-gaps" },
+      i.retailor.length > 0 && h("div", {}, h("b", { text: "On your resume, re-tailor to include: " }), i.retailor.join(", ")),
+      i.missing.length > 0 && h("div", {}, h("b", { text: "Not on your resume: " }), i.missing.join(", "), h("span", { class: "muted", text: " (add one only if you've really used it)" })))));
+
+  const tailor = d.tailor.map((i) => h("div", { class: "t-row" },
+    jobLine(i),
+    h("div", { class: "t-btns" },
+      h("button", { class: "secondary small", disabled: busy, onclick: () => runTask(`jobs/${i.id}/tailor`), text: "Tailor" }),
+      h("button", { class: "ghost small", onclick: () => select(i.id), text: "Details" }),
+      h("button", { class: "ghost small", onclick: () => setStatus(i.id, "not_interested"), text: "Skip" }))));
+
+  const e = d.explore;
+  const exploreRows = e.top.map((l) => h("div", { class: "t-row" },
+    h("div", { class: "t-main" },
+      h("a", { class: "linkish", href: l.url, target: "_blank", rel: "noopener noreferrer", text: l.title }),
+      h("div", { class: "sub", text: [l.company, l.salary, l.posted && `posted ${l.posted}`].filter(Boolean).join(" · ") })),
+    h("div", { class: "t-btns" },
+      h("button", { class: "secondary small", disabled: busy, onclick: () => addListings([l.id]), text: "Add" }))));
+
+  const working = d.stats.sources.length > 0 && h("section", { class: "t-sec" },
+    h("div", { class: "t-head" }, h("h2", { text: "What's working" }), h("span", { class: "muted", text: "answers per source, so you know where to spend your time" })),
+    h("table", { class: "t-table" },
+      h("thead", {}, h("tr", {}, ["Source", "Applied", "Answered", "Rate", "Interviews"].map((c) => h("th", { text: c })))),
+      h("tbody", {}, d.stats.sources.map((r) => h("tr", {},
+        h("td", { text: r.source }), h("td", { text: r.applied }), h("td", { text: r.answered }),
+        h("td", { text: `${r.rate}%` }), h("td", { text: r.interviews }))))));
+
+  const nothing = !d.counts.follow_up && !d.counts.ready && !d.counts.almost && !d.counts.tailor;
+  put($("today"),
+    h("div", { class: "t-top" }, morning, stats),
+    tSection("Follow up", "no answer 5 working days after you applied", d.counts.follow_up, d.follow_up.length, follow, "No follow-ups due."),
+    tSection("Apply now", `meet your ${d.min_ats}% rule, newest postings first: contract roles fill fast`, d.counts.ready, d.ready.length, ready, "Nothing ready. Check the jobs below."),
+    tSection("Almost there", `within 10 points of ${d.min_ats}%`, d.counts.almost, d.almost.length, almost, "None."),
+    tSection("Good fits, not tailored yet", "", d.counts.tailor, d.tailor.length, tailor, "None."),
+    h("section", { class: "t-sec" },
+      h("div", { class: "t-head" },
+        h("h2", {}, "New in Explore", e.new ? h("span", { class: "count", text: e.new }) : null),
+        h("span", { class: "muted", text: `remote, contract, open to the US, not on your board · ${e.matching} in all` })),
+      exploreRows.length ? h("div", { class: "t-rows" }, exploreRows) : h("div", { class: "muted t-empty", text: e.last ? "Nothing new since yesterday." : "Explore hasn't been refreshed yet." }),
+      h("button", { class: "ghost small", onclick: () => showView("explore"), text: "Open Explore →" })),
+    working,
+    nothing && !e.new && h("p", { class: "muted", text: "All clear. Run the morning run or add jobs from Explore." }),
+  );
+}
+
+async function scheduleDialog() {
+  const sch = todayData.schedule;
+  const input = h("input", { type: "time", value: sch.time, "aria-label": "Time" });
+  const body = $("helper-body");
+  const save = async (on) => {
+    const r = await attempt(() => api("daily/schedule", { on, time: input.value }));
+    if (!r) return;
+    $("dlg-helper").close();
+    toast(r.on ? `Morning run on: ${r.days} at ${r.time}` : "Morning run off");
+    loadToday();
+  };
+  put(body,
+    h("div", { class: "row", style: "display:flex;justify-content:space-between" },
+      h("h2", { text: "Morning run" }),
+      h("button", { class: "ghost close", onclick: () => $("dlg-helper").close(), text: "×" })),
+    h("p", { class: "muted", text: "Every weekday your Mac refreshes Explore (free job sites), runs your saved searches, scores new jobs and tailors the best ones with Claude, then shows a notification: how many are ready to apply and how many follow-ups are due. It never applies to anything. If the Mac is asleep at that time, it runs when it wakes." }),
+    h("label", {}, "Time ", input),
+    h("p", { class: "muted", text: "It uses some of your Claude plan each morning, about the same as clicking Find jobs. The board doesn't need to be open." }),
+    h("div", { class: "dlg-actions" },
+      sch.on && h("button", { class: "ghost", onclick: () => save(false), text: "Turn off" }),
+      h("button", { class: "primary", onclick: () => save(true), text: sch.on ? "Save" : "Turn on" })));
+  $("dlg-helper").showModal();
+}
+
+const VIEWS = ["today", "board", "explore"];
 function showView(name) {
-  const explore = name === "explore";
-  $("board").hidden = explore;
-  $("explore").hidden = !explore;
-  $("board-filters").style.visibility = explore ? "hidden" : "visible";
-  $("v-board").classList.toggle("on", !explore);
-  $("v-explore").classList.toggle("on", explore);
-  $("v-board").setAttribute("aria-pressed", String(!explore));
-  $("v-explore").setAttribute("aria-pressed", String(explore));
-  if (explore) { closeDrawer(); loadExplore(); }
+  if (!VIEWS.includes(name)) name = "today";
+  for (const v of VIEWS) {
+    $(v).hidden = v !== name;
+    $(`v-${v}`).classList.toggle("on", v === name);
+    $(`v-${v}`).setAttribute("aria-pressed", String(v === name));
+  }
+  $("board-filters").hidden = name !== "board";
+  if (name !== "board") closeDrawer();
+  if (name === "explore") loadExplore();
+  if (name === "today") loadToday();
   sessionStorage.setItem("jobhunt-view", name);
 }
 
@@ -764,6 +955,7 @@ $("dlg-adzuna").addEventListener("close", async () => {
   if (r) { toast(v === "forget" ? "Adzuna key removed" : r.ready ? "Adzuna key saved on this Mac" : "Saved"); loadExplore(); }
 });
 
+$("v-today").addEventListener("click", () => showView("today"));
 $("v-board").addEventListener("click", () => showView("board"));
 $("v-explore").addEventListener("click", () => showView("explore"));
 $("ex-refresh").addEventListener("click", () => runTask("explore/refresh", { adzuna: $("ex-az").checked }).then(() => { $("ex-az").checked = false; }));
@@ -774,4 +966,4 @@ for (const id of ["ex-q", "ex-remote", "ex-contract", "ex-us", "ex-pay", "ex-hid
 }
 
 refresh();
-if (sessionStorage.getItem("jobhunt-view") === "explore") showView("explore");
+showView(sessionStorage.getItem("jobhunt-view") || "today");

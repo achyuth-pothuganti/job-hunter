@@ -50,6 +50,7 @@ ORDER = {
         (
             "interviewing",
             "offer",
+            "replied",
             "applied",
             "ready",
             "scored",
@@ -67,6 +68,7 @@ HEADER_FILL = PatternFill("solid", fgColor="1F3A5F")
 STATUS_FILL = {
     "ready": "FFF4CC",
     "applied": "DDEBFF",
+    "replied": "E6E0FF",
     "interviewing": "D9F2D9",
     "offer": "B6E3B6",
     "rejected": "EEEEEE",
