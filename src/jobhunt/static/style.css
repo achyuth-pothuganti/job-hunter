@@ -295,3 +295,8 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .card .foot .right.due { color: var(--warn); font-weight: 600; }
 .follow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; font-size: 13px; padding: 7px 10px; border-radius: 8px; background: var(--warn-soft); }
 @media (max-width: 800px) { .t-top { grid-template-columns: 1fr; } .t-row { grid-template-columns: 1fr; } .t-btns { justify-content: flex-start; } }
+.ex-co { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; margin-top: 4px; }
+.co-list { display: flex; flex-direction: column; gap: 2px; max-height: 45vh; overflow-y: auto; }
+.co-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.co-row .co-name { flex: 1; min-width: 0; }
+.co-row .muted { font-size: 12px; }

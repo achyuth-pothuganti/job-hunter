@@ -56,6 +56,8 @@
       <div class="ex-days" id="ex-days"></div>
       <h3>Sources</h3>
       <div id="ex-sources" class="ex-sources"></div>
+      <div class="ex-co muted"><span id="ex-co-text">Company career pages</span>
+        <button class="ghost small" id="ex-co-manage">Manage…</button></div>
       <h3>Hide companies</h3>
       <input id="ex-hide-co" type="text" placeholder="e.g. Turing, EPAM" aria-label="Companies to hide">
     </aside>
@@ -70,7 +72,7 @@
         </div>
       </div>
       <div class="ex-list" id="ex-list"></div>
-      <p class="muted ex-credit">Listings from Himalayas, Jobicy, Remote OK, Remotive, Dice and your
+      <p class="muted ex-credit">Listings from Himalayas, Jobicy, Remote OK, Remotive, Dice and
         company career pages; <a href="https://www.adzuna.com" target="_blank" rel="noopener">Jobs by Adzuna</a>.
         Each title links to the original posting. Browsing uses no AI: a job is scored only when you add it.</p>
     </section>
@@ -141,6 +143,25 @@
         <button value="ok" class="primary">Save</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="dlg-companies">
+    <div class="dlg wide">
+      <h2>Company career pages</h2>
+      <p class="muted">Explore reads each of these companies' whole job board (Greenhouse, Lever,
+        Ashby, Workable, SmartRecruiters) on every refresh and keeps the software roles. Each
+        refresh also looks for new ones: links in listings, and up to 60 company names from
+        Explore and your board, matched by the company's own name.</p>
+      <form class="note-row" id="co-form">
+        <input id="co-text" placeholder="Careers link, job link or company name" aria-label="Careers link or company name" autocomplete="off" spellcheck="false">
+        <button class="primary" type="submit">Add</button>
+      </form>
+      <p class="muted" id="co-status" aria-live="polite"></p>
+      <div id="co-list" class="co-list"></div>
+      <div class="dlg-actions">
+        <button class="ghost" id="co-close">Close</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="dlg-helper">

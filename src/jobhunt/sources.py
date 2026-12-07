@@ -1,9 +1,10 @@
-"""Job sources besides JobSpy: Dice, and company career portals (Greenhouse, Lever, Ashby).
+"""Job sources besides JobSpy: Dice, and company career portals (Greenhouse, Lever, Ashby,
+Workable, SmartRecruiters).
 
 Dice: its search page lists job links (filtered to remote + contract by Dice itself), and
 each job page carries a schema.org JobPosting record, read by posting.from_jsonld.
 
-Career portals: Greenhouse, Lever and Ashby publish every company's open jobs as public
+Career portals: these hiring systems publish every company's open jobs as public
 JSON, meant for exactly this. You list the companies in config.yaml under `companies`,
 e.g. "greenhouse:gitlab" (the name is the one in the company's job-board link).
 """
@@ -25,8 +26,6 @@ from jobhunt.posting import PostingError, fetch_html, from_jsonld, html_to_text
 
 Fetch = Callable[[str], str]  # url -> body text
 Known = Callable[[str], bool]  # is this link already in your list?
-
-PORTALS = ("greenhouse", "lever", "ashby")
 
 # --- Dice ------------------------------------------------------------------------------
 
@@ -215,10 +214,66 @@ def ashby(slug: str, fetch: Fetch) -> list[Job]:
     return out
 
 
+def workable(slug: str, fetch: Fetch) -> list[Job]:
+    data = json.loads(
+        fetch(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true")
+    )
+    name = data.get("name") or slug
+    out = []
+    for j in data.get("jobs") or []:
+        title = str(j.get("title") or "").strip()
+        description = html_to_text(j.get("description") or "")
+        where = ", ".join(str(x) for x in (j.get("city"), j.get("state"), j.get("country")) if x)
+        remote = True if j.get("telecommuting") else None
+        out.append(
+            Job(
+                url=j.get("url") or j.get("shortlink"),
+                title=title,
+                company=name,
+                location=f"Remote ({where})" if remote and where else where or None,
+                remote=remote,
+                job_type=_contract_label(title, str(j.get("employment_type") or ""), description),
+                date_posted=_iso_date(j.get("published_on") or j.get("created_at")),
+                description=description,
+                site="workable",
+            )
+        )
+    return out
+
+
+def smartrecruiters(slug: str, fetch: Fetch) -> list[Job]:
+    """US postings, newest 100 (big companies list thousands). No descriptions here: the
+    full posting is read when you add the job."""
+    url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?country=us&limit=100"
+    out = []
+    for j in json.loads(fetch(url)).get("content") or []:
+        company = j.get("company") or {}
+        loc = j.get("location") or {}
+        title = str(j.get("name") or "").strip()
+        kind = str((j.get("typeOfEmployment") or {}).get("label") or "")
+        who = company.get("identifier") or slug
+        out.append(
+            Job(
+                url=f"https://jobs.smartrecruiters.com/{who}/{j['id']}",
+                title=title,
+                company=company.get("name") or slug,
+                location=loc.get("fullLocation"),
+                remote=True if loc.get("remote") else (False if loc.get("hybrid") else None),
+                job_type=_contract_label(title, kind, ""),
+                date_posted=_iso_date(j.get("releasedDate")),
+                description="",
+                site="smartrecruiters",
+            )
+        )
+    return out
+
+
 READERS: dict[str, Callable[[str, Fetch], list[Job]]] = {
     "greenhouse": greenhouse,
     "lever": lever,
     "ashby": ashby,
+    "workable": workable,
+    "smartrecruiters": smartrecruiters,
 }
 
 

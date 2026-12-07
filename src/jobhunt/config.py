@@ -57,6 +57,7 @@ class Config:
         return self.root / "tailored"
 
 
+PORTALS = ("greenhouse", "lever", "ashby", "workable", "smartrecruiters")
 JOB_TYPES = ("", "contract", "fulltime", "parttime", "temporary", "internship")
 
 
@@ -103,10 +104,11 @@ def load(root: Path | None = None) -> Config:
     for entry in cfg.companies:
         portal, _, slug = entry.partition(":")
         valid_slug = re.fullmatch(r"[a-z0-9_.-]+", slug)
-        if portal not in ("greenhouse", "lever", "ashby") or not valid_slug:
+        if portal not in PORTALS or not valid_slug:
             raise ConfigError(
-                f"companies: '{entry}' should look like greenhouse:gitlab, lever:name or "
-                "ashby:name (the name from the company's job-board link)"
+                f"companies: '{entry}' should look like greenhouse:gitlab, lever:name, "
+                "ashby:name, workable:name or smartrecruiters:name (the name from the "
+                "company's job-board link)"
             )
     if not 1 <= int(cfg.resume_max_pages) <= 8:
         raise ConfigError("resume_max_pages must be between 1 and 8")

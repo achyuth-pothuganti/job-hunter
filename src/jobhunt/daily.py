@@ -108,7 +108,9 @@ def run(
         before = {r["id"] for r in listings.rows()}
         say("Refreshing Explore (free job sites, no AI)...")
         try:
-            rep = explore.refresh(app.cfg, listings, fetch=fetch, say=say)
+            rep = explore.refresh(
+                app.cfg, listings, fetch=fetch, board_jobs=app.store.list(), say=say
+            )
             out.lines.append(f"Explore: {rep.text()}")
             out.lines += [f"Note: {e}" for e in rep.errors[:5]]
             for line in out.lines:

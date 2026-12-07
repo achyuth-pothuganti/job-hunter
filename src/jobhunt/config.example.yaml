@@ -16,7 +16,9 @@ results_per_search: 25      # per site, per search term, per location
 
 # Company career pages to check on every search (free public job feeds). Use the name in
 # the company's job-board link: job-boards.greenhouse.io/gitlab -> greenhouse:gitlab,
-# jobs.lever.co/acme -> lever:acme, jobs.ashbyhq.com/acme -> ashby:acme
+# jobs.lever.co/acme -> lever:acme, jobs.ashbyhq.com/acme -> ashby:acme,
+# apply.workable.com/acme -> workable:acme, jobs.smartrecruiters.com/Acme -> smartrecruiters:acme
+# (Explore also finds career pages by itself: see "Company career pages" in the README.)
 companies: []
 # Only career-page jobs mentioning one of these are scored (default: the specific words
 # in your search terms, e.g. python, django)

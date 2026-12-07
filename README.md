@@ -77,8 +77,8 @@ Interviewing → Offer** (and Closed). Drag a card to change its status. Click o
 ### Explore (many listings, you filter)
 
 Click **Explore** at the top. **Refresh listings** pulls hundreds of listings for your search
-terms from Himalayas, Jobicy, Remote OK, Remotive, Dice and your `companies` career pages
-(about a minute, no AI, kept in `~/JobHunt/explore.db` for 21 days). Filter by clicking:
+terms from Himalayas, Jobicy, Remote OK, Remotive, Dice and company career pages
+(a minute or two, no AI, kept in `~/JobHunt/explore.db` for 21 days). Filter by clicking:
 remote, contract, open to US, pay listed, posted within, source, hidden companies. Tick jobs
 and **Add selected** (or **Add** on one): only then is each job read in full and scored, and
 it appears on your board.
@@ -87,6 +87,27 @@ Adzuna is optional: **Add Adzuna key…** saves your App ID and Key on this Mac 
 (`~/JobHunt/adzuna.json`, never shown again). It is used only when you tick *Use Adzuna this
 time*: one call per search term, and never past the call limit you set (the free trial has
 25 calls in total).
+
+#### Company career pages (found for you)
+
+Many companies post every opening on Greenhouse, Lever, Ashby, Workable or SmartRecruiters,
+each with a free public job list. Explore reads the whole list of every company it
+*watches* and keeps the software roles. Each refresh also looks for new ones:
+
+- **Links**: a listing (or a job on your board) that points at, say,
+  `boards.greenhouse.io/acme/...` means Acme's board is watched from now on.
+- **Names**: up to 60 company names from Explore and your board are tried under a few likely
+  board names (`acmedata`, `acme-data`, without Inc/LLC/Corp or words like Labs) on all five
+  systems, 8 at a time. A guess counts only if it is that company: Greenhouse, Workable and
+  SmartRecruiters must give the same company name; Lever and Ashby give no name, so one of
+  their postings must mention it. A name with no board is not tried again for 30 days; a
+  site that says "too many requests" is left alone until the next refresh.
+
+**Company career pages: N watched · Manage…** (under Sources) lists them, with how many
+jobs each had. **Add** takes a job-board link, the company's own careers page (it finds the
+board link on it) or a name. **Remove** stops reading one, and a refresh never adds it back.
+Two companies can share a name (a Workable "Notion" may not be the Notion you know): if one
+looks wrong, remove it. The ones in `companies:` in config.yaml are always read.
 
 ### Apply helper (Chrome, Edge, Brave, Arc)
 
@@ -129,7 +150,7 @@ It listens on 127.0.0.1 only, and its API needs a key that only the page it serv
 | `job_type: contract` | Keep only contracts (C2C, W2 contract, 1099, contract-to-hire) |
 | `min_ats_to_apply: 97` | Nothing can be marked applied (board or terminal) below this ATS match |
 | `sites: [indeed, glassdoor, dice]` | All three filter remote + contract themselves. LinkedIn can't and ZipRecruiter blocks automated searches: use the Send to Job Hunter button there |
-| `companies: [greenhouse:gitlab, lever:acme, ashby:acme]` | Company career pages checked on every search, through Greenhouse, Lever and Ashby's free public job feeds. The name is the one in the company's job-board link |
+| `companies: [greenhouse:gitlab, lever:acme, ashby:acme, workable:acme, smartrecruiters:acme]` | Company career pages checked on every search (and always read by Explore), through the hiring systems' free public job feeds. The name is the one in the company's job-board link |
 | `company_keywords: [python]` | Only career-page jobs mentioning one of these are scored (default: the specific words in your search terms) |
 | `max_tailor_per_run: 0` | Score only; tailor the ones you pick |
 

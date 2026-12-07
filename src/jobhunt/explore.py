@@ -1,10 +1,11 @@
 """Explore: a big pool of listings you filter yourself, before anything is scored.
 
 Refreshing pulls listings from free sources (Himalayas, Jobicy, RemoteOK, Remotive, Dice
-search pages, the company career portals in config.yaml) and, if you set it up, Adzuna,
-whose free trial allows only a few calls, so it is used only when you tick it and never
-past the number of calls you allow. Nothing here uses AI: a listing is scored only after
-you click Add, when it goes onto your board like any other job.
+search pages, company career pages: the ones in config.yaml plus the ones Explore finds
+or you add, see discover.py) and, if you set it up, Adzuna, whose free trial allows only
+a few calls, so it is used only when you tick it and never past the number you allow.
+Nothing here uses AI: a listing is scored only after you click Add, when it goes onto your
+board like any other job.
 
 Listings live in their own file (~/JobHunt/explore.db) and are forgotten 21 days after a
 refresh last saw them.
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
+from jobhunt import discover
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
 from jobhunt.posting import PostingError, fetch_html, html_to_text
@@ -340,25 +342,59 @@ def dice(cfg: Config, fetch: Fetch, pages: int = 3) -> list[Listing]:
     return out
 
 
-def portals(cfg: Config, fetch: Fetch) -> list[Listing]:
-    out = []
-    for entry in cfg.companies:
+def portal_listings(portal: str, slug: str, fetch: Fetch) -> list[Listing]:
+    return [
+        Listing(
+            url=job.url,
+            source="portals",
+            title=job.title,
+            company=job.company or slug,
+            location=job.location or "",
+            remote=job.remote,
+            job_type=job.job_type or "",
+            salary=job.salary or "",
+            posted=job.date_posted or "",
+            description=job.description or "",
+        )
+        for job in READERS[portal](slug, fetch)
+    ]
+
+
+def watched_boards(cfg: Config, store: ListingStore) -> list[str]:
+    """portal:slug for the companies in config.yaml and the ones you watch in Explore."""
+    out = dict.fromkeys(cfg.companies)
+    for r in store.companies():
+        out.setdefault(f"{r['portal']}:{r['slug']}", None)
+    return list(out)
+
+
+def read_portals(
+    entries: list[str], store: ListingStore, fetch: Fetch, errors: list[str], workers: int = 8
+) -> list[Listing]:
+    """These career pages (portal:slug), a few at a time. One failing doesn't stop the rest."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(entry: str) -> list[Listing] | Exception:
         portal, slug = entry.split(":", 1)
-        for job in READERS[portal](slug, fetch):
-            out.append(
-                Listing(
-                    url=job.url,
-                    source="portals",
-                    title=job.title,
-                    company=job.company or slug,
-                    location=job.location or "",
-                    remote=job.remote,
-                    job_type=job.job_type or "",
-                    salary=job.salary or "",
-                    posted=job.date_posted or "",
-                    description=job.description or "",
-                )
-            )
+        try:
+            return portal_listings(portal, slug, fetch)
+        except (PostingError, ValueError, KeyError, TypeError) as exc:
+            return exc
+
+    out: list[Listing] = []
+    failed: list[str] = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for entry, got in zip(entries, pool.map(one, entries), strict=True):
+            portal, slug = entry.split(":", 1)
+            if isinstance(got, Exception):
+                failed.append(f"{entry} ({got})")
+                store.checked(portal, slug, None)
+                continue
+            store.checked(portal, slug, len(got))
+            out += got
+    if failed:
+        more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
+        errors.append(f"couldn't read {', '.join(failed[:3])}{more}")
     return out
 
 
@@ -368,7 +404,6 @@ FREE: dict[str, Callable[[Config, Fetch], list[Listing]]] = {
     "remoteok": remoteok,
     "remotive": remotive,
     "dice": dice,
-    "portals": portals,
 }
 BROAD = {"jobicy", "remoteok", "remotive", "portals"}
 
@@ -574,6 +609,22 @@ CREATE TABLE IF NOT EXISTS refreshes (
     at      TEXT NOT NULL,
     summary TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS companies (
+    portal  TEXT NOT NULL,
+    slug    TEXT NOT NULL,
+    name    TEXT NOT NULL DEFAULT '',
+    via     TEXT NOT NULL DEFAULT '',
+    added   TEXT NOT NULL,
+    checked TEXT NOT NULL DEFAULT '',
+    jobs    INTEGER,
+    ignored INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (portal, slug)
+);
+CREATE TABLE IF NOT EXISTS probes (
+    name    TEXT PRIMARY KEY,
+    checked TEXT NOT NULL,
+    result  TEXT NOT NULL
+);
 """
 COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
@@ -674,6 +725,87 @@ class ListingStore:
         data["us_ok"] = bool(data["us_ok"])
         return Listing(**data)
 
+    # --- company career pages (see discover.py) ----------------------------------------
+
+    def companies(self, *, ignored: bool = False) -> list[dict[str, Any]]:
+        """Watched career pages (with ignored=True, every one ever found)."""
+        sql = "SELECT * FROM companies" + ("" if ignored else " WHERE ignored = 0")
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY name COLLATE NOCASE").fetchall()
+        return [dict(r) for r in rows]
+
+    def watch(self, portal: str, slug: str, name: str, via: str, today: str | None = None) -> bool:
+        """Start reading a career page. Returns False if it was already watched, or if you
+        removed it before and this isn't you adding it back."""
+        today = today or date.today().isoformat()
+        with self._lock, self._conn as c:
+            row = c.execute(
+                "SELECT ignored FROM companies WHERE portal = ? AND slug = ?", (portal, slug)
+            ).fetchone()
+            if row is None:
+                c.execute(
+                    "INSERT INTO companies (portal, slug, name, via, added) VALUES (?, ?, ?, ?, ?)",
+                    (portal, slug, name, via, today),
+                )
+                return True
+            if row["ignored"] and via == "you":
+                c.execute(
+                    "UPDATE companies SET ignored = 0, via = ?, name = ? "
+                    "WHERE portal = ? AND slug = ?",
+                    (via, name, portal, slug),
+                )
+                return True
+            return False
+
+    def ignore(self, portal: str, slug: str) -> bool:
+        with self._lock, self._conn as c:
+            n = c.execute(
+                "UPDATE companies SET ignored = 1 WHERE portal = ? AND slug = ?", (portal, slug)
+            ).rowcount
+        return n > 0
+
+    def checked(self, portal: str, slug: str, jobs: int | None, today: str | None = None) -> None:
+        with self._lock, self._conn as c:
+            c.execute(
+                "UPDATE companies SET checked = ?, jobs = ? WHERE portal = ? AND slug = ?",
+                (today or date.today().isoformat(), jobs, portal, slug),
+            )
+
+    def probed_since(self, oldest: str) -> set[str]:
+        """Names (and links) tried on or after this day."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name FROM probes WHERE checked >= ?", (oldest,)
+            ).fetchall()
+        return {r["name"] for r in rows}
+
+    def record_probe(self, name: str, result: str, today: str | None = None) -> None:
+        with self._lock, self._conn as c:
+            c.execute(
+                "INSERT OR REPLACE INTO probes VALUES (?, ?, ?)",
+                (name, today or date.today().isoformat(), result),
+            )
+
+    def company_names(self) -> list[str]:
+        """Companies in Explore, most recently found first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT company FROM listings WHERE company != '' GROUP BY company "
+                "ORDER BY MAX(found) DESC, MAX(id) DESC"
+            ).fetchall()
+        return [r["company"] for r in rows]
+
+    def ats_texts(self) -> list[tuple[str, str]]:
+        """(company, link + text) for listings that mention a hiring system's address."""
+        hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters")
+        where = " OR ".join("instr(url, ?) OR instr(description, ?)" for _ in hosts)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT company, url, description FROM listings WHERE {where}",
+                [h for h in hosts for _ in (0, 1)],
+            ).fetchall()
+        return [(r["company"], f"{r['url']}\n{r['description']}") for r in rows]
+
 
 def store_path(cfg: Config) -> Path:
     return cfg.root / "explore.db"
@@ -689,6 +821,7 @@ class RefreshReport:
     known: int = 0
     hidden: int = 0
     adzuna_calls: int = 0
+    discovered: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     def text(self) -> str:
@@ -701,6 +834,10 @@ class RefreshReport:
             parts.append(f"{self.hidden} hidden by your title/company rules")
         if self.adzuna_calls:
             parts.append(f"{self.adzuna_calls} Adzuna call(s) used")
+        if self.discovered:
+            names = ", ".join(self.discovered[:8])
+            more = f" and {len(self.discovered) - 8} more" if len(self.discovered) > 8 else ""
+            parts.append(f"found {len(self.discovered)} new company career page(s): {names}{more}")
         return "; ".join(parts) + "."
 
 
@@ -716,14 +853,17 @@ def refresh(
     use_adzuna: bool = False,
     adzuna_calls: int = 0,
     sources: Iterable[str] | None = None,
+    board_jobs: Iterable[Job] = (),
     say: Say = lambda _m: None,
 ) -> RefreshReport:
+    """Read the sources, look for new company career pages (from links in listings and the
+    names of companies you've seen), read every watched career page, and store it all."""
     fetch = fetch or _fetch_big
     report = RefreshReport()
-    wanted = list(sources) if sources is not None else list(FREE)
+    wanted = list(sources) if sources is not None else [*FREE, "portals"]
     batches: list[tuple[str, list[Listing]]] = []
     for name in wanted:
-        if name not in FREE or (name == "portals" and not cfg.companies):
+        if name not in FREE:
             continue
         say(f"Reading {SOURCES[name]}...")
         try:
@@ -738,6 +878,41 @@ def refresh(
             report.adzuna_calls = made
         except (PostingError, ValueError) as exc:
             report.errors.append(f"Adzuna: {exc}")
+    if "portals" in wanted:
+        # The pages you already watch come first, so looking for new ones can't use up
+        # what a site allows before they are read.
+        errors: list[str] = []
+        before = watched_boards(cfg, store)
+        portal_items: list[Listing] = []
+        if before:
+            say(f"Reading {SOURCES['portals']} ({len(before)})...")
+            portal_items += read_portals(before, store, discover.polite(fetch), errors)
+        say("Looking for more company career pages...")
+        board = list(board_jobs)
+        found = discover.discover(
+            store,
+            names=[
+                *(j.company or "" for j in board),
+                *(i.company for _, items in batches for i in items),
+                *store.company_names(),
+            ],
+            texts=[
+                *((j.company or "", f"{j.url}\n{j.description or ''}") for j in board),
+                *((i.company, f"{i.url}\n{i.description}") for _, items in batches for i in items),
+                *store.ats_texts(),
+            ],
+            fetch=discover.polite(fetch),
+            skip_companies=cfg.exclude_companies,
+            known_entries=cfg.companies,
+        )
+        report.discovered = [f.label() for f in found.found]
+        if found.found:
+            say(f"Reading the {len(found.found)} new career page(s)...")
+            new = [f.entry for f in found.found]
+            portal_items += read_portals(new, store, discover.polite(fetch), errors)
+        if before or found.found:
+            batches.append(("portals", portal_items))
+        report.errors += [f"{SOURCES['portals']}: {e}" for e in errors]
     keep: list[Listing] = []
     rules = _rules_only(cfg)
     for name, items in batches:

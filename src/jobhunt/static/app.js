@@ -101,6 +101,10 @@ function schedulePoll() {
     lastTaskSeen = null;
     const r = state.task.result || {};
     if (state.task.state === "done") toast(`${state.task.label}: done`);
+    if ($("dlg-companies").open) {
+      loadCompanies();
+      $("co-status").textContent = (state.task.messages || []).slice(1).join(" ");
+    }
     if (!$("today").hidden) loadToday();
     if (!$("explore").hidden) loadExplore();
     else if (r.job_id) select(r.job_id);
@@ -385,6 +389,7 @@ function renderDrawer(d) {
 async function runTask(path, body = {}) {
   const t = await attempt(() => api(path, body));
   if (t) { state.task = t; lastTaskSeen = t.id; renderTask(); schedulePoll(); }
+  return t;
 }
 
 function confirmBox(title, text, yes = "OK", no = "Cancel") {
@@ -843,6 +848,8 @@ function renderExploreSide() {
     box.addEventListener("change", () => { if (box.checked) ex.sources.add(k); else ex.sources.delete(k); renderExplore(); });
     return h("label", { class: "toggle" }, box, name, h("span", { class: "n muted", text: counts[k] || 0 }));
   }));
+  const n = d.companies_watched || 0;
+  $("ex-co-text").textContent = `Company career pages: ${n} watched`;
   const az = d.adzuna;
   $("ex-az-wrap").hidden = !az.ready;
   $("ex-az").disabled = az.calls_left <= 0;
@@ -953,6 +960,48 @@ $("dlg-adzuna").addEventListener("close", async () => {
   $("az-key").value = "";
   const r = await attempt(() => api("adzuna", body));
   if (r) { toast(v === "forget" ? "Adzuna key removed" : r.ready ? "Adzuna key saved on this Mac" : "Saved"); loadExplore(); }
+});
+
+// --- company career pages -------------------------------------------------------------
+const VIA = { config: "in config.yaml", you: "added by you", link: "found from a link", name: "found by name" };
+
+async function loadCompanies() {
+  const d = await attempt(() => api("companies"));
+  if (!d) return;
+  const list = $("co-list");
+  if (!d.companies.length) {
+    list.replaceChildren(h("p", { class: "muted", text: "None yet. Refresh Explore to look for some, or add one above." }));
+    return;
+  }
+  list.replaceChildren(...d.companies.map((c) => h("div", { class: "co-row" },
+    h("div", { class: "co-name" },
+      h("b", { text: c.name }),
+      h("div", { class: "muted", text: [
+        `${c.portal_name}: ${c.slug}`,
+        VIA[c.via] || c.via,
+        c.jobs === null || c.jobs === undefined ? (c.checked ? "couldn't read last time" : "not read yet") : `${c.jobs} open jobs`,
+      ].filter(Boolean).join(" · ") })),
+    c.via === "config"
+      ? h("span", { class: "muted", text: "edit config.yaml" })
+      : h("button", { class: "ghost small", onclick: () => removeCompany(c), text: "Remove" }),
+  )));
+}
+
+async function removeCompany(c) {
+  const r = await attempt(() => api("companies/remove", { portal: c.portal, slug: c.slug }));
+  if (r) { toast(`${c.name} removed (it won't be added back automatically)`); loadCompanies(); loadExplore(); }
+}
+
+$("ex-co-manage").addEventListener("click", () => { $("co-status").textContent = ""; loadCompanies(); $("dlg-companies").showModal(); });
+$("co-close").addEventListener("click", () => $("dlg-companies").close());
+$("co-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("co-text").value.trim();
+  if (!text) return;
+  $("co-status").textContent = "Looking (a few seconds)…";
+  const t = await runTask("companies", { text });
+  if (!t) $("co-status").textContent = "";
+  else $("co-text").value = "";
 });
 
 $("v-today").addEventListener("click", () => showView("today"));

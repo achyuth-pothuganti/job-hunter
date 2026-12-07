@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt import config, daily, explore, fill, resume, today, tracking
+from jobhunt import config, daily, discover, explore, fill, resume, today, tracking
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
@@ -328,6 +328,12 @@ class Board:
                     return explore.load_adzuna(self.cfg.root).public()
                 case "POST", ["adzuna"]:
                     return self.save_adzuna(body)
+                case "GET", ["companies"]:
+                    return self.companies_state()
+                case "POST", ["companies"]:
+                    return self.add_company(body)
+                case "POST", ["companies", "remove"]:
+                    return self.remove_company(body)
         raise HttpError(HTTPStatus.NOT_FOUND, "No such action.")
 
     def _job(self, job_id: str) -> Job:
@@ -500,6 +506,7 @@ class Board:
             "terms": self.cfg.search_terms,
             "adzuna": az.public(),
             "adzuna_per_refresh": min(explore.ADZUNA_PAGES, az.calls_left),
+            "companies_watched": len(explore.watched_boards(self.cfg, self.listings)),
         }
 
     def explore_one(self, listing_id: str) -> dict[str, Any]:
@@ -526,6 +533,7 @@ class Board:
                 fetch=self._fetch,
                 use_adzuna=use_adzuna,
                 adzuna_calls=calls,
+                board_jobs=app.store.list(),
                 say=task.messages.append,
             )
             task.messages.append(report.text())
@@ -564,6 +572,72 @@ class Board:
             return explore.update_adzuna(self.cfg.root, body).public()
         except ValueError as exc:
             raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+
+    # --- company career pages that Explore reads ---------------------------------------
+
+    def companies_state(self) -> dict[str, Any]:
+        rows = {f"{r['portal']}:{r['slug']}": r for r in self.listings.companies()}
+        out = []
+        for entry in explore.watched_boards(self.cfg, self.listings):
+            portal, slug = entry.split(":", 1)
+            r = rows.get(entry, {})
+            out.append(
+                {
+                    "portal": portal,
+                    "portal_name": discover.PORTAL_NAMES.get(portal, portal),
+                    "slug": slug,
+                    "name": r.get("name") or slug,
+                    "via": "config" if entry in self.cfg.companies else r.get("via", ""),
+                    "added": r.get("added", ""),
+                    "checked": r.get("checked", ""),
+                    "jobs": r.get("jobs"),
+                }
+            )
+        out.sort(key=lambda c: c["name"].lower())
+        return {"companies": out, "portals": discover.PORTAL_NAMES}
+
+    def add_company(self, body: dict[str, Any]) -> dict[str, Any]:
+        text = str(body.get("text") or "").strip()[:500]
+        if not text:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Paste a careers link or type a company name.")
+        fetch = self._fetch or explore._fetch_big
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append(
+                f"Looking for {text}'s job board on Greenhouse, Lever, Ashby, Workable and "
+                "SmartRecruiters..."
+            )
+            try:
+                found = discover.find_from_text(text, fetch)
+            except discover.Unsure as exc:
+                raise ValueError(f"A job site didn't answer ({exc}). Try again later.") from exc
+            except (ValueError, LookupError) as exc:
+                raise ValueError(str(exc)) from exc
+            if not found:
+                raise ValueError(
+                    f"Couldn't find a job board for {text}. Paste the link of its careers "
+                    "page (or of one of its job postings) instead."
+                )
+            added = [f for f in found if self.listings.watch(f.portal, f.slug, f.name, "you")]
+            for f in found:
+                if f in added:
+                    task.messages.append(f"Watching {f.label()}: read on every refresh.")
+                else:
+                    task.messages.append(f"Already watching {f.label()}.")
+            return {"companies": True, "added": len(added)}
+
+        return self._start(f"Find {text[:40]}'s career page", work)
+
+    def remove_company(self, body: dict[str, Any]) -> dict[str, Any]:
+        portal, slug = str(body.get("portal") or ""), str(body.get("slug") or "")
+        if f"{portal}:{slug}" in self.cfg.companies:
+            raise HttpError(
+                HTTPStatus.CONFLICT,
+                "That one is listed under companies in config.yaml: remove it there.",
+            )
+        if not self.listings.ignore(portal, slug):
+            raise HttpError(HTTPStatus.NOT_FOUND, "Not a watched career page.")
+        return self.companies_state()
 
     # --- background work ---------------------------------------------------------------
 
