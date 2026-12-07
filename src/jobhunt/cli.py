@@ -299,6 +299,29 @@ def cmd_schedule(args: argparse.Namespace) -> None:
         print("Morning run: off. Turn it on with: jobhunt schedule on --at 07:30")
 
 
+def cmd_mcp(args: argparse.Namespace) -> None:
+    from jobhunt import claude_mcp
+
+    cfg = config.load()
+    if args.install:
+        done = claude_mcp.install_desktop(cfg)
+        what = "Updated" if done["updated"] else "Added"
+        print(f"{what} the jobhunt server in Claude Desktop's settings: {done['path']}")
+        if done["backup"]:
+            print(f"The previous file is kept as {done['backup']}")
+        print("Quit and reopen Claude Desktop to connect it.\n")
+        print("For Claude Code, run this once:")
+        print(f"  {claude_mcp.claude_code_command(cfg)}")
+        return
+    try:
+        import mcp  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "The MCP package isn't installed: pip install -e . (or: pip install mcp)"
+        ) from exc
+    claude_mcp.serve(cfg, ClaudeCLI(model=cfg.model))
+
+
 def cmd_sheet(args: argparse.Namespace) -> None:
     app, _ = _app(args)
     path = app.export()
@@ -369,6 +392,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=("on", "off", "status"), nargs="?", default="status")
     s.add_argument("--at", default="07:30", help="time of day, HH:MM (default 07:30)")
     s.set_defaults(fn=cmd_schedule)
+    s = sub.add_parser("mcp", help="connect Claude: a local MCP server for Claude Desktop/Code")
+    s.add_argument(
+        "--install",
+        action="store_true",
+        help="add it to Claude Desktop and show the Claude Code command",
+    )
+    s.set_defaults(fn=cmd_mcp)
     s = sub.add_parser("sheet", help="rebuild and open the spreadsheet")
     s.add_argument("--no-open", action="store_true")
     s.set_defaults(fn=cmd_sheet)

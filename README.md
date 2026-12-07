@@ -125,6 +125,31 @@ the Job Hunter button. Keep `jobhunt ui` running while you apply. Safari can't r
 
 It listens on 127.0.0.1 only, and its API needs a key that only the page it serves knows.
 
+## Connections
+
+Board → **Settings** → *Connections* shows what is connected and how to connect the rest.
+Everything runs on this Mac; passwords and keys live only in `~/JobHunt` (readable only by
+you), never in this repository.
+
+### Claude (Desktop or Code)
+
+`jobhunt mcp` is a small MCP server that lets Claude use your board: "what should I do
+today?", "search Explore for remote Django contracts and add the best two", "tailor #37",
+"I had an interview with Atash, mark it". Claude starts it on this Mac over stdio; nothing
+listens on the network.
+
+```bash
+jobhunt mcp --install     # adds "jobhunt" to Claude Desktop (backs up its settings first,
+                          # keeps your other servers) and prints the Claude Code command:
+claude mcp add --transport stdio --scope user --env JOBHUNT_HOME=... jobhunt -- <python> -m jobhunt.cli mcp
+```
+
+Quit and reopen Claude Desktop afterwards. Its tools: `today`, `list_jobs`, `show_job`,
+`search_explore`, `add_listing`, `add_job`, `tailor`, `mark`, `followed_up`, `stats`.
+There is **no apply or submit tool**: Claude can record that you applied (your
+`min_ats_to_apply` rule still holds), but applying is done by you, in your browser.
+Tailoring through Claude follows the same honesty rules as everywhere else.
+
 ## Every day (terminal)
 
 | Command | What it does |
@@ -141,6 +166,7 @@ It listens on 127.0.0.1 only, and its API needs a key that only the page it serv
 | `jobhunt note 12 "Referred by Priya"` | Add a note |
 | `jobhunt tailor 12` | Tailor for one specific job (even a low-scoring one) |
 | `jobhunt sheet` | Open the spreadsheet |
+| `jobhunt mcp --install` | Connect Claude Desktop / Claude Code to your board (see Connections) |
 
 ## Settings worth knowing (`~/JobHunt/config.yaml`)
 

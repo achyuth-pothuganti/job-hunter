@@ -300,3 +300,17 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .co-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
 .co-row .co-name { flex: 1; min-width: 0; }
 .co-row .muted { font-size: 12px; }
+
+/* Settings */
+.settings { width: 720px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tab { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px; color: var(--muted); cursor: pointer; }
+.tab.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.tab-pane { display: flex; flex-direction: column; gap: 10px; }
+.tab-pane h3 { margin: 8px 0 0; }
+.conn-row { display: flex; gap: 16px; flex-wrap: wrap; }
+.conn { color: var(--muted); font-size: 13px; }
+.conn.on { color: var(--good); }
+.cmd { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.cmd code { flex: 1; font-size: 12px; background: var(--sunken); padding: 6px 8px; border-radius: 6px; overflow-x: auto; white-space: nowrap; }
+.tab-pane .bad { color: var(--bad); }

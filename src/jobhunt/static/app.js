@@ -487,6 +487,56 @@ async function showResume() {
   $("dlg-resume").showModal();
 }
 
+// --- Settings: tabs ------------------------------------------------------------------
+const settingsUi = { tab: "connections" };
+const SETTINGS_TABS = [["connections", "Connections"]];
+const SETTINGS_RENDER = {};
+
+function statusDot(on, yes, no) {
+  return h("span", { class: on ? "conn on" : "conn", text: on ? `● ${yes}` : `○ ${no}` });
+}
+
+async function showSettings(tab) {
+  if (tab) settingsUi.tab = tab;
+  const body = $("settings-body");
+  const tabs = h("nav", { class: "tabs", role: "tablist" }, SETTINGS_TABS.map(([key, label]) => h("button", {
+    class: key === settingsUi.tab ? "tab on" : "tab", role: "tab", "aria-selected": String(key === settingsUi.tab),
+    onclick: () => showSettings(key), text: label,
+  })));
+  const pane = h("div", { class: "tab-pane" }, h("p", { class: "muted", text: "Loading…" }));
+  body.replaceChildren(
+    h("div", { class: "row", style: "display:flex;justify-content:space-between" },
+      h("h2", { text: "Settings" }),
+      h("button", { class: "ghost close", onclick: () => $("dlg-settings").close(), text: "×" })),
+    tabs, pane);
+  if (!$("dlg-settings").open) $("dlg-settings").showModal();
+  const kids = await SETTINGS_RENDER[settingsUi.tab]();
+  if (kids) pane.replaceChildren(...[kids].flat().filter(Boolean));
+}
+
+function cmdBox(text) {
+  return h("div", { class: "cmd" }, h("code", { text }),
+    h("button", { class: "ghost small", text: "Copy", onclick: () => copyText(text, "Copied: paste it into Terminal") }));
+}
+
+SETTINGS_RENDER.connections = async () => {
+  const r = await attempt(() => api("connections"));
+  if (!r) return null;
+  const c = r.claude;
+  return [
+    h("h3", { text: "Claude (Desktop or Code)" }),
+    h("p", { class: "muted", text: "Talk to your board from Claude: “what should I do today?”, “find remote Django contracts in Explore and add the best two”, “tailor #37”, “I had an interview with Atash”. It runs on this Mac only. Claude can't apply or submit anything: you still do that." }),
+    h("div", { class: "conn-row" },
+      statusDot(c.desktop, "Claude Desktop connected", "Claude Desktop not connected"),
+      statusDot(c.code, "Claude Code connected", "Claude Code not connected")),
+    c.sdk ? null : h("p", { class: "bad", text: "The MCP package isn't installed. In the job-hunter folder run: pip install -e ." }),
+    h("ol", { class: "steps" },
+      h("li", {}, "Claude Desktop: in Terminal, run ", cmdBox(c.install), "then quit and reopen Claude Desktop. (Your other Claude servers are kept; the old settings file is saved as .bak.)"),
+      h("li", {}, "Claude Code: run this once ", cmdBox(c.code_command))),
+    h("p", { class: "muted", text: `Tools Claude gets: ${c.tools.join(", ")}.` }),
+  ];
+};
+
 // --- wiring --------------------------------------------------------------------------
 let lastAdd = { link: "" }; // so a failed add can be retried with the description
 let sentHints = new Map(); // job link -> its card's text, when sent from a results page
@@ -603,6 +653,7 @@ $("btn-run").addEventListener("click", async () => {
 });
 $("btn-resume").addEventListener("click", showResume);
 $("btn-helper").addEventListener("click", showHelper);
+$("btn-settings").addEventListener("click", () => showSettings());
 $("scrim").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawer").hidden && !document.querySelector("dialog[open]")) closeDrawer(); });
 for (const id of ["q", "f-remote", "f-contract", "f-closed"]) $(id).addEventListener("input", renderBoard);
@@ -647,8 +698,8 @@ function tSection(title, hint, count, shown, rows, empty) {
     count > shown && h("div", { class: "muted t-more", text: `…and ${count - shown} more on My board` }));
 }
 
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); toast("Copied: paste it into your message"); }
+async function copyText(text, done = "Copied: paste it into your message") {
+  try { await navigator.clipboard.writeText(text); toast(done); }
   catch { toast("Couldn't copy; select the text in the job's notes instead", true); }
 }
 

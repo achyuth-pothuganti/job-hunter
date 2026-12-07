@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt import config, daily, discover, explore, fill, resume, today, tracking
+from jobhunt import claude_mcp, config, daily, discover, explore, fill, resume, today, tracking
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
@@ -256,6 +256,8 @@ class Board:
         self.listings = explore.ListingStore(explore.store_path(cfg))
         self.launch_agents: Path | None = None  # tests: a temporary folder
         self.launchctl: daily.Runner = daily._launchctl
+        self.claude_desktop: Path | None = None  # tests: Claude Desktop's settings file
+        self.claude_code: Path | None = None  # tests: Claude Code's settings file
 
     def _task_app(self) -> tuple[App, ClaudeCLI | None]:
         ask = self._ask_factory()
@@ -328,6 +330,8 @@ class Board:
                     return explore.load_adzuna(self.cfg.root).public()
                 case "POST", ["adzuna"]:
                     return self.save_adzuna(body)
+                case "GET", ["connections"]:
+                    return self.connections()
                 case "GET", ["companies"]:
                     return self.companies_state()
                 case "POST", ["companies"]:
@@ -638,6 +642,15 @@ class Board:
         if not self.listings.ignore(portal, slug):
             raise HttpError(HTTPStatus.NOT_FOUND, "Not a watched career page.")
         return self.companies_state()
+
+    # --- connections (Settings) ----------------------------------------------------------
+
+    def connections(self) -> dict[str, Any]:
+        return {
+            "claude": claude_mcp.status(
+                self.cfg, desktop=self.claude_desktop, code=self.claude_code
+            ),
+        }
 
     # --- background work ---------------------------------------------------------------
 
