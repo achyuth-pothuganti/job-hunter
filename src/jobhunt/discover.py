@@ -390,7 +390,7 @@ class Found:
     portal: str
     slug: str
     name: str
-    via: str  # "link", "name" or "you"
+    via: str  # "link", "name", "you", "crawl" (Common Crawl) or "list" (an imported file)
 
     @property
     def entry(self) -> str:

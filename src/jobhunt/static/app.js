@@ -1305,7 +1305,7 @@ $("dlg-adzuna").addEventListener("close", async () => {
 });
 
 // --- company career pages -------------------------------------------------------------
-const VIA = { config: "in config.yaml", you: "added by you", link: "found from a link", name: "found by name", crawl: "found in Common Crawl" };
+const VIA = { config: "in config.yaml", you: "added by you", link: "found from a link", name: "found by name", crawl: "found in Common Crawl", list: "from a list you imported" };
 let companies = null;
 
 async function loadCompanies() {

@@ -23,6 +23,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -117,7 +118,9 @@ def page_urls(fetch: Fetch, crawl: str, pattern: str, page: int) -> list[str]:
 @dataclass(slots=True)
 class SeedReport:
     crawls: list[str] = field(default_factory=list)
-    via: str = "index"  # or "files": the index server was down
+    via: str = "index"  # or "files": the index server was down; "list": a file you imported
+    files: int = 0  # imported files read
+    other_links: int = 0  # links in them on a system Job Hunter doesn't read
     addresses: int = 0
     queued: Counter[str] = field(default_factory=Counter)  # new ids per portal
     checked: int = 0
@@ -130,11 +133,21 @@ class SeedReport:
         def per(c: Counter[str]) -> str:
             return ", ".join(f"{discover.PORTAL_NAMES.get(p, p)} {n}" for p, n in c.most_common())
 
-        parts = [
-            f"Common Crawl{' files' if self.via == 'files' else ''} "
-            f"({', '.join(self.crawls) or 'no crawl'}): {self.addresses} addresses, "
-            f"{sum(self.queued.values())} new company ids"
-            + (f" ({per(self.queued)})" if self.queued else ""),
+        if self.via == "list":
+            parts = [
+                f"{self.files} file(s): {self.addresses} links "
+                f"({self.other_links} on systems Job Hunter doesn't read), "
+                f"{sum(self.queued.values())} new company ids"
+                + (f" ({per(self.queued)})" if self.queued else "")
+            ]
+        else:
+            parts = [
+                f"Common Crawl{' files' if self.via == 'files' else ''} "
+                f"({', '.join(self.crawls) or 'no crawl'}): {self.addresses} addresses, "
+                f"{sum(self.queued.values())} new company ids"
+                + (f" ({per(self.queued)})" if self.queued else "")
+            ]
+        parts += [
             f"checked {self.checked}, added {sum(self.found.values())}"
             + (f" ({per(self.found)})" if self.found else ""),
         ]
@@ -364,6 +377,7 @@ def verify(
     limit: int = VERIFY,
     workers: int = discover.AT_ONCE,
     say: Say = lambda _m: None,
+    via: str = "crawl",
 ) -> None:
     """Check up to `limit` queued ids: a company is added only if its job list loads."""
     todo = store.pending_seeds(limit)
@@ -372,7 +386,7 @@ def verify(
 
     def one(item: tuple[str, str]) -> discover.Found | discover.Unsure | None:
         try:
-            return discover.find_by_link(item[0], item[1], fetch, via="crawl")
+            return discover.find_by_link(item[0], item[1], fetch, via=via)
         except discover.Unsure as exc:
             return exc
         except (PostingError, ValueError, KeyError) as exc:
@@ -435,3 +449,71 @@ def seed_due(store: Any, today: date | None = None) -> bool:
         return True
     day = today or date.today()
     return date.fromisoformat(last[:10]) <= day - timedelta(days=SEED_EVERY_DAYS)
+
+
+# --- a list of career pages you downloaded (`jobhunt companies import`) ------------------
+
+IMPORT_SUFFIXES = (".ndjson", ".jsonl", ".json", ".yml", ".yaml", ".txt", ".csv", ".tsv", ".md")
+IMPORT_MAX_BYTES = 100_000_000
+_LINK = re.compile(r"https?://[^\s\"'<>`|\\]+")
+
+
+def _import_files(path: Path) -> list[Path]:
+    if path.is_dir():
+        return sorted(p for p in path.rglob("*") if p.is_file() and p.suffix in IMPORT_SUFFIXES)
+    if not path.is_file():
+        raise ValueError(f"No such file or folder: {path}")
+    return [path]
+
+
+def ids_in_text(text: str) -> tuple[set[tuple[str, str]], int, int]:
+    """(company ids, links, links on other systems) in a file of any kind: one row or
+    line at a time, skipping rows marked "retired": true (career-ops' employer registry)."""
+    ids: set[tuple[str, str]] = set()
+    links = other = 0
+    for line in text.splitlines():
+        if '"retired"' in line:
+            try:
+                if json.loads(line).get("retired") is True:
+                    continue
+            except (ValueError, AttributeError):
+                pass
+        for url in _LINK.findall(line):
+            links += 1
+            got = discover.parse_ats_url(url.rstrip(".,;:)]}"))
+            if got:
+                ids.add(got)
+            else:
+                other += 1
+    return ids, links, other
+
+
+def import_list(
+    store: Any,
+    path: Path,
+    *,
+    fetch: Fetch | None = None,
+    check: int = VERIFY,
+    say: Say = lambda _m: None,
+) -> SeedReport:
+    """Company job boards from a file (or a folder of them) you downloaded, such as
+    career-ops' employer registry: queued like Common Crawl's, then up to `check` of them
+    checked now (the rest on later refreshes). Nothing from the file is kept but the ids."""
+    report = SeedReport(via="list")
+    files = _import_files(Path(path).expanduser())
+    total = 0
+    ids: set[tuple[str, str]] = set()
+    for file in files:
+        total += file.stat().st_size
+        if total > IMPORT_MAX_BYTES:
+            raise ValueError(f"More than {IMPORT_MAX_BYTES // 1_000_000} MB: import less at once.")
+        found, links, other = ids_in_text(file.read_text(errors="replace"))
+        ids |= found
+        report.files += 1
+        report.addresses += links
+        report.other_links += other
+    for portal in sorted({p for p, _ in ids}):
+        report.queued[portal] += store.queue_seeds(sorted(i for i in ids if i[0] == portal))
+    say(f"{len(ids)} company job boards in {report.files} file(s); checking new ones...")
+    verify(store, discover.polite(fetch or fetch_api), report, limit=check, say=say, via="list")
+    return report

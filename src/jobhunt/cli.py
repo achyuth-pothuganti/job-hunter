@@ -285,7 +285,7 @@ def cmd_daily(args: argparse.Namespace) -> None:
 
 
 def cmd_companies(args: argparse.Namespace) -> None:
-    """Company career pages Explore reads: list, add, remove, seed, check."""
+    """Company career pages Explore reads: list, add, remove, seed, check, import."""
     from jobhunt import crawl, discover, explore
 
     cfg = config.load()
@@ -327,6 +327,15 @@ def cmd_companies(args: argparse.Namespace) -> None:
         elif args.action == "seed":
             report = crawl.seed(
                 store, crawls=args.crawls, pages=args.pages, check=args.check, say=print
+            )
+            print(report.text())
+            for e in report.errors[:5]:
+                print(f"Note: {e}")
+        elif args.action == "import":
+            if not args.target:
+                raise ValueError("Give a file or folder of career page links to import.")
+            report = crawl.import_list(
+                store, Path(" ".join(args.target)), check=args.check, say=print
             )
             print(report.text())
             for e in report.errors[:5]:
@@ -459,13 +468,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_mcp)
     s = sub.add_parser(
         "companies",
-        help="company career pages Explore reads: list, add <link>, remove, seed, check",
+        help="company career pages Explore reads: list, add <link>, remove, seed, check, import",
     )
-    s.add_argument("action", choices=["list", "add", "remove", "seed", "check"])
-    s.add_argument("target", nargs="*", help="add: a career page link or name; remove: link or id")
+    s.add_argument("action", choices=["list", "add", "remove", "seed", "check", "import"])
+    s.add_argument(
+        "target",
+        nargs="*",
+        help="add: a career page link or name; remove: link or id; import: a file or folder",
+    )
     s.add_argument("--crawls", type=int, default=2, help="seed: newest Common Crawl crawls")
     s.add_argument("--pages", type=int, default=2, help="seed: index pages per job site")
-    s.add_argument("--check", type=int, default=200, help="seed: new companies to check")
+    s.add_argument("--check", type=int, default=200, help="seed, import: companies to check now")
     s.add_argument("--minutes", type=float, default=10, help="check: time budget")
     s.set_defaults(fn=cmd_companies)
     s = sub.add_parser("sheet", help="rebuild and open the spreadsheet")

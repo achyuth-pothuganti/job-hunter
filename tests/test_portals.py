@@ -497,6 +497,51 @@ def test_companies_cli(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["companies", "remove", "lever:nobody"]) != 0
 
 
+def test_import_a_downloaded_list(tmp_path: Path) -> None:
+    folder = tmp_path / "employers"
+    (folder / "boards" / "ashby").mkdir(parents=True)
+    rows = [
+        {"ats": "ashby", "board": "acme0", "careers_url": "https://jobs.ashbyhq.com/acme0",
+         "name": "Acme 0"},
+        {"ats": "ashby", "board": "acme1", "careers_url": "https://jobs.ashbyhq.com/acme1",
+         "name": "Acme 1"},
+        {"ats": "ashby", "board": "acme3", "careers_url": "https://jobs.ashbyhq.com/acme3",
+         "name": "Acme 3", "retired": True, "retired_reason": "gone"},
+        {"ats": "personio", "board": "x", "careers_url": "https://x.jobs.personio.de",
+         "name": "X"},
+        {"ats": "workday", "board": "nadara/wd3/External",
+         "careers_url": "https://nadara.wd3.myworkdayjobs.com/External", "name": "Nadara"},
+    ]  # fmt: skip
+    (folder / "boards" / "ashby" / "a.ndjson").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n"
+    )
+    (folder / "mine.yml").write_text("tracked:\n  - careers_url: https://jobs.ashbyhq.com/acme0\n")
+    (folder / "picture.png").write_bytes(b"\x89PNG https://jobs.lever.co/nope")  # not read
+    store = explore.ListingStore(tmp_path / "explore.db")
+    report = crawl.import_list(store, folder, fetch=Index(), check=10)
+    assert report.files == 2 and report.addresses == 5 and report.other_links == 1
+    assert report.queued == {"ashby": 2, "workday": 1}  # the retired row is skipped
+    assert report.checked == 3 and report.found == {"ashby": 1}
+    [company] = store.companies()
+    assert company["slug"] == "acme0" and company["via"] == "list"
+    assert "2 file(s)" in report.text()
+    again = crawl.import_list(store, folder / "mine.yml", fetch=Index())
+    assert sum(again.queued.values()) == 0 and again.checked == 0
+    with pytest.raises(ValueError, match="No such file"):
+        crawl.import_list(store, tmp_path / "missing.ndjson")
+    store.close()
+
+
+def test_import_from_the_command_line(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from jobhunt import cli
+
+    links = home / "links.txt"
+    links.write_text("https://acme.wd1.myworkdayjobs.com/Careers/job/x_1\n")
+    assert cli.main(["companies", "import", str(links), "--check", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "1 file(s): 1 links" in out and "Workday 1" in out and "checked 0" in out
+
+
 def test_board_companies_api(board: Any) -> None:  # noqa: F811
     b, c, _ = board
     b._fetch = Index()
