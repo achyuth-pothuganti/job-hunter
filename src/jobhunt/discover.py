@@ -15,6 +15,7 @@ anything: it only decides which public job lists Explore reads.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import threading
@@ -24,8 +25,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
+from jobhunt import sources
 from jobhunt.posting import PostingError
 
 Fetch = Callable[[str], str]
@@ -92,34 +94,101 @@ def polite(fetch: Fetch) -> Fetch:
 
 # --- links -----------------------------------------------------------------------------
 
-LINKS: list[tuple[str, re.Pattern[str]]] = [
-    ("greenhouse", re.compile(
-        r"(?<![\w.-])(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/"
-        r"(?:embed/job_(?:board|app)(?:/js)?\?(?:[^\s\"'<>]*&)?for=)?([\w.-]+)", re.I)),
-    ("greenhouse", re.compile(r"boards-api\.greenhouse\.io/v1/boards/([\w.-]+)", re.I)),
-    ("lever", re.compile(r"(?<![\w.-])jobs\.lever\.co/([\w.-]+)", re.I)),
-    ("ashby", re.compile(r"(?<![\w.-])jobs\.ashbyhq\.com/([\w.%-]+)", re.I)),
-    ("workable", re.compile(r"(?<![\w.-])apply\.workable\.com/([\w-]+)", re.I)),
-    ("workable", re.compile(r"(?<![\w.-])([a-z0-9][a-z0-9-]*)\.workable\.com", re.I)),
-    ("smartrecruiters", re.compile(
-        r"(?<![\w.-])(?:jobs|careers)\.smartrecruiters\.com/([\w-]+)", re.I)),
-]  # fmt: skip
+ATS_HOSTS = (
+    "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com",
+    "paylocity.com", "catsone.com", "myworkdayjobs.com",
+)  # fmt: skip
+URL_IN_TEXT = re.compile(
+    r"(?:https?://)?(?:[\w-]+\.)+(?:greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|"
+    r"smartrecruiters\.com|paylocity\.com|catsone\.com|myworkdayjobs\.com)"
+    r"(?::\d+)?(?:/[^\s\"'<>)\]\\]*)?",
+    re.I,
+)
 NOT_BOARDS = {
     "embed", "api", "j", "v1", "www", "apply", "jobs", "careers", "oneclick-ui", "static",
     "assets", "js", "css", "privacy", "search", "help", "resources", "blog", "sitemap",
+    "wday", "en-us", "login", "robots.txt", "favicon.ico", "sitemap.xml", "jobs.json",
 }  # fmt: skip
 SLUG = re.compile(r"[a-z0-9_.-]{2,80}")
+GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+LOCALE = re.compile(r"^[a-z]{2}(-[a-z]{2})?$", re.I)
+
+
+def _slug(text: str) -> str | None:
+    slug = unquote(text).lower().replace(" ", "-").strip(".-")
+    return slug if slug not in NOT_BOARDS and SLUG.fullmatch(slug) else None
+
+
+def parse_ats_url(url: str) -> tuple[str, str] | None:
+    """(portal, company id) for a link to a company's job board or one of its postings, on
+    any of the hiring systems Job Hunter reads, or None.
+
+        boards.greenhouse.io/acme/jobs/1, job-boards.greenhouse.io/acme -> greenhouse, acme
+        jobs.lever.co/acme/123 -> lever, acme
+        jobs.ashbyhq.com/acme -> ashby, acme
+        apply.workable.com/acme/j/ABC, acme.workable.com -> workable, acme
+        jobs.smartrecruiters.com/Acme/744 -> smartrecruiters, acme
+        recruiting.paylocity.com/recruiting/jobs/All/{guid} -> paylocity, {guid}
+        devselect.catsone.com/careers/25605/jobs/1 -> cats, devselect/25605
+        nvidia.wd5.myworkdayjobs.com/en-US/Site/job/x -> workday, nvidia/wd5/site
+    """
+    text = (url or "").strip()
+    if not re.match(r"https?://", text, re.I):
+        text = f"https://{text}"
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    path = [p for p in parts.path.split("/") if p]
+    query = parse_qs(parts.query)
+    first = _slug(path[0]) if path else None
+    if host in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
+        if path[:1] == ["embed"] and query.get("for"):
+            slug = _slug(query["for"][0])
+            return ("greenhouse", slug) if slug else None
+        return ("greenhouse", first) if first else None
+    if host == "boards-api.greenhouse.io" and path[:2] == ["v1", "boards"] and len(path) > 2:
+        slug = _slug(path[2])
+        return ("greenhouse", slug) if slug else None
+    if host == "jobs.lever.co":
+        return ("lever", first) if first else None
+    if host == "jobs.ashbyhq.com":
+        return ("ashby", first) if first else None
+    if host == "apply.workable.com":
+        return ("workable", first) if first else None
+    if host.endswith(".workable.com") and host.count(".") == 2:
+        slug = _slug(host.split(".")[0])
+        return ("workable", slug) if slug else None
+    if host in ("jobs.smartrecruiters.com", "careers.smartrecruiters.com"):
+        return ("smartrecruiters", first) if first else None
+    if host == "recruiting.paylocity.com":
+        m = GUID.search(parts.path)
+        return ("paylocity", m.group(0).lower()) if m else None
+    if host.endswith(".catsone.com"):
+        sub = host.split(".")[0]
+        if len(path) >= 2 and path[0] == "careers" and path[1].isdigit() and _slug(sub):
+            return "cats", f"{sub}/{path[1]}"
+        return None
+    m = re.fullmatch(r"([a-z0-9_-]+)\.(wd\d+)\.myworkdayjobs\.com", host)
+    if m:
+        rest = path[1:] if path and LOCALE.match(path[0]) else path
+        if path[:2] == ["wday", "cxs"] and len(path) >= 4:
+            rest = path[3:]
+        site = unquote(rest[0]).lower() if rest else ""
+        if not SLUG.fullmatch(site) or site in ("wday", "job", "login"):
+            return None  # Workday site names are often plain words like "Careers"
+        return "workday", f"{m.group(1)}/{m.group(2)}/{site}"
+    return None
 
 
 def links_in(text: str) -> list[tuple[str, str]]:
-    """(portal, board name) for every hiring-system job board the text links to."""
+    """(portal, company id) for every hiring-system job board the text links to."""
     out: dict[tuple[str, str], None] = {}
-    for portal, pattern in LINKS:
-        for m in pattern.finditer(text or ""):
-            slug = m.group(1).lower().replace("%20", "-").strip(".-")
-            if slug in NOT_BOARDS or not SLUG.fullmatch(slug):
-                continue
-            out[(portal, slug)] = None
+    for m in URL_IN_TEXT.finditer(html.unescape(text or "")):
+        found = parse_ats_url(m.group(0).rstrip(".,;:"))
+        if found:
+            out[found] = None
     return list(out)
 
 
@@ -230,6 +299,16 @@ def _get(fetch: Fetch, url: str) -> Any:
         raise Unsure("the answer wasn't readable") from exc
 
 
+def _get_text(fetch: Fetch, url: str, **kw: Any) -> str | None:
+    """The page at url, or None when it isn't there (404)."""
+    try:
+        return fetch(url, **kw)
+    except PostingError as exc:
+        if re.search(r"HTTP (404|410|422)\b", str(exc)):
+            return None
+        raise Unsure(str(exc)) from exc
+
+
 def _texts(postings: list[Any], *keys: str) -> list[str]:
     return [
         " ".join(str(p.get(k) or "") for k in keys) for p in postings[:5] if isinstance(p, dict)
@@ -262,6 +341,30 @@ def board(portal: str, slug: str, fetch: Fetch) -> tuple[str, list[str]] | None:
             return None
         jobs = [j for j in data.get("jobs") or [] if j.get("isListed") is not False]
         return "", _texts(jobs, "title", "descriptionPlain")
+    if portal == "paylocity":
+        page = _get_text(fetch, f"https://recruiting.paylocity.com/recruiting/jobs/All/{slug}")
+        if page is None or "window.pageData" not in page:
+            return None
+        return str(sources._page_data(page).get("ModuleTitle") or ""), []
+    if portal == "cats":
+        sub, portal_id = slug.split("/", 1)
+        page = _get_text(fetch, f"https://{sub}.catsone.com/careers/{portal_id}/jobs")
+        if page is None or f"/careers/{portal_id}" not in page:
+            return None
+        m = re.search(r"<title>[^<|]*\|\s*([^<]+)</title>", page)
+        return (html.unescape(m.group(1)).strip() if m else ""), []
+    if portal == "workday":
+        tenant, wd, site = slug.split("/", 2)
+        body = {"limit": 1, "offset": 0, "searchText": "", "appliedFacets": {}}
+        url = f"https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+        page = _get_text(fetch, url, data=body)
+        try:
+            data = json.loads(page) if page is not None else None
+        except ValueError:
+            data = None  # Workday answers a wrong site name with a web page, not JSON
+        if not isinstance(data, dict) or "jobPostings" not in data:
+            return None
+        return tenant.replace("-", " ").title(), []
     raise ValueError(f"unknown portal {portal}")
 
 
@@ -314,12 +417,16 @@ def find_by_name(name: str, fetch: Fetch, via: str = "name") -> Found | None:
 def find_by_link(
     portal: str, slug: str, fetch: Fetch, hint: str = "", via: str = "link"
 ) -> Found | None:
-    """The board a link points at, if it's there. Lever and Ashby don't give a name, so the
-    company the link was found with is used."""
+    """The board a link points at, if it's there and (for a link found with a listing) it
+    is that listing's company: the board's own name must match. Lever and Ashby give no
+    name, so the listing's company name is used."""
     got = check(portal, slug, fetch)
     if got is None:
         return None
-    if portal in ("lever", "ashby") and hint:
+    named = portal not in ("lever", "ashby")
+    if hint and via == "link" and named and not same_company(got, hint):
+        return None
+    if not named and hint:
         got = hint
     return Found(portal, slug, got, via)
 

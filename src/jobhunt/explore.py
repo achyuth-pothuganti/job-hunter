@@ -38,6 +38,7 @@ Fetch = Callable[[str], str]
 Say = Callable[[str], None]
 
 KEEP_DAYS = 21
+INACTIVE_AFTER = 3  # failed runs in a row before a company's page stops being read
 SOURCES = {
     "himalayas": "Himalayas",
     "jobicy": "Jobicy",
@@ -414,7 +415,8 @@ def read_portals(
             portal, slug = entry.split(":", 1)
             if isinstance(got, Exception):
                 failed.append(f"{entry} ({got})")
-                store.checked(portal, slug, None)
+                soft = "HTTP 429" in str(got) or "couldn't reach" in str(got)
+                store.checked(portal, slug, None, soft=soft)
                 continue
             store.checked(portal, slug, len(got))
             out += got
@@ -643,6 +645,8 @@ CREATE TABLE IF NOT EXISTS companies (
     checked TEXT NOT NULL DEFAULT '',
     jobs    INTEGER,
     ignored INTEGER NOT NULL DEFAULT 0,
+    status  TEXT NOT NULL DEFAULT 'active',
+    misses  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (portal, slug)
 );
 CREATE TABLE IF NOT EXISTS probes (
@@ -673,6 +677,13 @@ class ListingStore:
         ):
             if name not in cols:  # files made by older versions
                 self._conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(companies)")}
+        for name, decl in (
+            ("status", "TEXT NOT NULL DEFAULT 'active'"),
+            ("misses", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {decl}")
         self._recheck_us()
 
     def close(self) -> None:
@@ -687,18 +698,28 @@ class ListingStore:
 
     def save(self, items: Iterable[Listing], today: str | None = None) -> tuple[int, int]:
         """Store a refresh. Returns (new, already known). The same job seen on two sites
-        (same company and title) is kept once, from whichever site listed it first."""
+        (same company and title) is kept once: from the company's own career page if it is
+        there, otherwise from whichever site listed it first."""
         today = today or date.today().isoformat()
         new = known = 0
         with self._lock, self._conn as c:
             for item in items:
                 url = normalize_url(item.url)
                 key = dedupe_key(item.company, item.title)
-                row = c.execute("SELECT id FROM listings WHERE url = ?", (url,)).fetchone()
+                row = c.execute("SELECT id, source FROM listings WHERE url = ?", (url,)).fetchone()
                 if row is None and item.company:
                     row = c.execute(
-                        "SELECT id FROM listings WHERE dedupe_key = ?", (key,)
+                        "SELECT id, source FROM listings WHERE dedupe_key = ?", (key,)
                     ).fetchone()
+                    if row is not None and item.source == "portals" and row["source"] != "portals":
+                        # The company's own posting beats a job board's copy of it.
+                        c.execute(
+                            "UPDATE listings SET url = ?, source = 'portals', description = "
+                            "CASE WHEN length(?) > length(description) THEN ? ELSE description "
+                            "END WHERE id = ? AND NOT EXISTS "
+                            "(SELECT 1 FROM listings WHERE url = ?)",
+                            (url, item.description, item.description, row["id"], url),
+                        )
                 if row is not None:
                     c.execute(
                         "UPDATE listings SET seen = ?, posted = CASE WHEN ? != '' THEN ? "
@@ -778,11 +799,21 @@ class ListingStore:
 
     # --- company career pages (see discover.py) ----------------------------------------
 
-    def companies(self, *, ignored: bool = False) -> list[dict[str, Any]]:
-        """Watched career pages (with ignored=True, every one ever found)."""
-        sql = "SELECT * FROM companies" + ("" if ignored else " WHERE ignored = 0")
+    def companies(
+        self, *, ignored: bool = False, inactive: bool = False, oldest_first: bool = False
+    ) -> list[dict[str, Any]]:
+        """Watched career pages that are read on a refresh. ignored=True adds the ones you
+        removed, inactive=True the ones that failed 3 runs in a row. oldest_first: the ones
+        not checked for longest come first (never-checked ones before all)."""
+        where = []
+        if not ignored:
+            where.append("ignored = 0")
+        if not inactive:
+            where.append("status = 'active'")
+        sql = "SELECT * FROM companies" + (f" WHERE {' AND '.join(where)}" if where else "")
+        order = "checked, added, rowid" if oldest_first else "name COLLATE NOCASE"
         with self._lock:
-            rows = self._conn.execute(sql + " ORDER BY name COLLATE NOCASE").fetchall()
+            rows = self._conn.execute(f"{sql} ORDER BY {order}").fetchall()
         return [dict(r) for r in rows]
 
     def watch(self, portal: str, slug: str, name: str, via: str, today: str | None = None) -> bool:
@@ -791,7 +822,8 @@ class ListingStore:
         today = today or date.today().isoformat()
         with self._lock, self._conn as c:
             row = c.execute(
-                "SELECT ignored FROM companies WHERE portal = ? AND slug = ?", (portal, slug)
+                "SELECT ignored, status FROM companies WHERE portal = ? AND slug = ?",
+                (portal, slug),
             ).fetchone()
             if row is None:
                 c.execute(
@@ -799,10 +831,10 @@ class ListingStore:
                     (portal, slug, name, via, today),
                 )
                 return True
-            if row["ignored"] and via == "you":
+            if via == "you" and (row["ignored"] or row["status"] != "active"):
                 c.execute(
-                    "UPDATE companies SET ignored = 0, via = ?, name = ? "
-                    "WHERE portal = ? AND slug = ?",
+                    "UPDATE companies SET ignored = 0, status = 'active', misses = 0, via = ?, "
+                    "name = ? WHERE portal = ? AND slug = ?",
                     (via, name, portal, slug),
                 )
                 return True
@@ -815,12 +847,31 @@ class ListingStore:
             ).rowcount
         return n > 0
 
-    def checked(self, portal: str, slug: str, jobs: int | None, today: str | None = None) -> None:
+    def checked(
+        self, portal: str, slug: str, jobs: int | None, *, soft: bool = False, at: str = ""
+    ) -> None:
+        """A company's page was read (jobs = how many) or failed (jobs None). Three failed
+        runs in a row (an error or 404) make it inactive; a rate limit (soft) isn't one."""
+        at = at or datetime.now().isoformat(timespec="seconds")
         with self._lock, self._conn as c:
-            c.execute(
-                "UPDATE companies SET checked = ?, jobs = ? WHERE portal = ? AND slug = ?",
-                (today or date.today().isoformat(), jobs, portal, slug),
-            )
+            if jobs is not None:
+                c.execute(
+                    "UPDATE companies SET checked = ?, jobs = ?, misses = 0, status = 'active' "
+                    "WHERE portal = ? AND slug = ?",
+                    (at, jobs, portal, slug),
+                )
+            elif soft:
+                c.execute(
+                    "UPDATE companies SET checked = ? WHERE portal = ? AND slug = ?",
+                    (at, portal, slug),
+                )
+            else:
+                c.execute(
+                    "UPDATE companies SET checked = ?, misses = misses + 1, status = CASE WHEN "
+                    f"misses + 1 >= {INACTIVE_AFTER} THEN 'inactive' ELSE status END "
+                    "WHERE portal = ? AND slug = ?",
+                    (at, portal, slug),
+                )
 
     def probed_since(self, oldest: str) -> set[str]:
         """Names (and links) tried on or after this day."""

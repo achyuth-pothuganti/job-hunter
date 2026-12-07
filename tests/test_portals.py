@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
-from jobhunt import config, sources
+from jobhunt import config, discover, explore, sources
 from jobhunt.posting import PostingError
 
 GUID = "f3120bf4-745e-43d4-a550-ff499bafe46e"
@@ -201,3 +201,101 @@ def test_new_company_ids_in_config(home: Path) -> None:
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(config.ConfigError, match="workday"):
         config.load(home)
+
+
+# --- company ids from links, the company list ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "want"),
+    [
+        ("https://boards.greenhouse.io/acme/jobs/123", ("greenhouse", "acme")),
+        ("https://job-boards.greenhouse.io/acme", ("greenhouse", "acme")),
+        ("https://boards.greenhouse.io/embed/job_app?for=beta&token=9", ("greenhouse", "beta")),
+        ("https://boards-api.greenhouse.io/v1/boards/acme/jobs", ("greenhouse", "acme")),
+        ("https://jobs.lever.co/Gamma-Co/abc-123", ("lever", "gamma-co")),
+        ("jobs.ashbyhq.com/zeta-labs/9f1c", ("ashby", "zeta-labs")),
+        ("https://apply.workable.com/delta/j/ABC12/", ("workable", "delta")),
+        ("https://delta.workable.com/", ("workable", "delta")),
+        ("https://jobs.smartrecruiters.com/BoschGroup/744000", ("smartrecruiters", "boschgroup")),
+        ("https://careers.smartrecruiters.com/Visa", ("smartrecruiters", "visa")),
+        (f"https://recruiting.paylocity.com/recruiting/jobs/All/{GUID}", ("paylocity", GUID)),
+        (
+            f"https://recruiting.paylocity.com/Recruiting/Jobs/Details/4702877/{GUID.upper()}",
+            ("paylocity", GUID),
+        ),
+        ("https://devselect.catsone.com/careers/25605/jobs/1-Dev", ("cats", "devselect/25605")),
+        (
+            "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/x_JR1",
+            ("workday", "nvidia/wd5/nvidiaexternalcareersite"),
+        ),
+        ("https://acme.wd1.myworkdayjobs.com/Careers", ("workday", "acme/wd1/careers")),
+        ("https://apply.workable.com/j/ABC12", None),  # a short link names no company
+        ("https://www.workable.com/", None),
+        ("https://acme.wd1.myworkdayjobs.com/", None),  # no site: never guessed
+        ("https://devselect.catsone.com/", None),
+        ("https://example.com/careers", None),
+    ],
+)
+def test_parse_ats_url(url: str, want: tuple[str, str] | None) -> None:
+    assert discover.parse_ats_url(url) == want
+
+
+def test_links_in_text_find_every_system() -> None:
+    text = (
+        '<a href="https://boards.greenhouse.io/acme/jobs/1">x</a> Apply at '
+        f"https://recruiting.paylocity.com/recruiting/jobs/Details/1/{GUID}, or "
+        "devselect.catsone.com/careers/25605/jobs/2. &amp; https://x.wd3.myworkdayjobs.com/Ext"
+    )
+    assert discover.links_in(text) == [
+        ("greenhouse", "acme"), ("paylocity", GUID), ("cats", "devselect/25605"),
+        ("workday", "x/wd3/ext"),
+    ]  # fmt: skip
+
+
+def test_links_are_verified_and_names_must_match() -> None:
+    web = Boards()
+    found = discover.find_by_link("paylocity", GUID, web, hint="Mile Two")
+    assert found is not None and found.name == "Mile Two, LLC"
+    assert discover.find_by_link("paylocity", GUID, web, hint="Someone Else") is None
+    assert discover.find_by_link("cats", "devselect/25605", web, hint="DevSelect") is not None
+    wd = discover.find_by_link("workday", "nvidia/wd5/externalsite", web, hint="NVIDIA")
+    assert wd is not None and wd.name == "Nvidia"
+    web.workday_html = True  # a wrong site name answers with a web page
+    assert discover.find_by_link("workday", "nvidia/wd5/externalsite", web) is None
+    assert discover.find_by_link("cats", "nobody/1", web) is None  # 404
+
+
+def test_inactive_after_three_failed_runs(tmp_path: Path) -> None:
+    store = explore.ListingStore(tmp_path / "explore.db")
+    store.watch("greenhouse", "gone", "Gone", "link")
+    store.checked("greenhouse", "gone", None)
+    store.checked("greenhouse", "gone", None, soft=True)  # a rate limit doesn't count
+    store.checked("greenhouse", "gone", None)
+    assert [c["misses"] for c in store.companies()] == [2]
+    store.checked("greenhouse", "gone", None)
+    assert store.companies() == []
+    [row] = store.companies(inactive=True)
+    assert row["status"] == "inactive" and row["misses"] == 3
+    assert store.watch("greenhouse", "gone", "Gone", "link") is False  # not by itself
+    assert store.watch("greenhouse", "gone", "Gone", "you") is True  # you can bring it back
+    assert store.companies()[0]["misses"] == 0
+    store.close()
+
+
+def test_company_page_beats_a_job_board_copy(tmp_path: Path) -> None:
+    store = explore.ListingStore(tmp_path / "explore.db")
+    board = explore._finish(
+        explore.Listing(url="https://www.dice.com/job-detail/1", source="dice",
+                        title="Python Developer", company="Acme", description="short")
+    )  # fmt: skip
+    own = explore._finish(
+        explore.Listing(url="https://boards.greenhouse.io/acme/jobs/7", source="portals",
+                        title="Python Developer", company="Acme", description="the full text")
+    )  # fmt: skip
+    assert store.save([board]) == (1, 0)
+    assert store.save([own]) == (0, 1)
+    [row] = store.rows()
+    assert row["url"] == "https://boards.greenhouse.io/acme/jobs/7" and row["source"] == "portals"
+    assert store.get(row["id"]).description == "the full text"
+    store.close()
