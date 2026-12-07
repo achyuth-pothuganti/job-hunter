@@ -61,6 +61,26 @@ US_OK = re.compile(
     r"global|remote)\b",
     re.IGNORECASE,
 )
+US_STATES = re.compile(
+    r"\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|"
+    r"georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|"
+    r"massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|"
+    r"new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|"
+    r"oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|"
+    r"vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia)\b",
+    re.IGNORECASE,
+)
+# "Austin, TX": a state code after a comma (capitals only, so "in" or "or" never count)
+US_CODES = re.compile(
+    r",\s*(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|"
+    r"NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b"
+)
+
+
+def open_to_us(location: str) -> bool:
+    """No place given, or one in (or open to) the United States."""
+    loc = location.strip()
+    return not loc or any(p.search(loc) for p in (US_OK, US_STATES, US_CODES))
 
 
 @dataclass(slots=True)
@@ -105,7 +125,7 @@ def _finish(item: Listing) -> Listing:
         item.remote = is_remote(job)
     item.contract = has_job_type(job, "contract")
     loc = item.location.strip()
-    item.us_ok = not loc or bool(US_OK.search(loc))
+    item.us_ok = open_to_us(loc)
     item.title = " ".join(item.title.split())[:200]
     item.company = " ".join(item.company.split())[:120]
     item.location = " ".join(loc.split())[:160]
@@ -642,9 +662,17 @@ class ListingStore:
         self._lock = threading.RLock()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        self._recheck_us()
 
     def close(self) -> None:
         self._conn.close()
+
+    def _recheck_us(self) -> None:
+        """Listings once marked not open to the US by an older, stricter rule."""
+        with self._lock, self._conn as c:
+            rows = c.execute("SELECT id, location FROM listings WHERE us_ok = 0").fetchall()
+            fixed = [(r["id"],) for r in rows if open_to_us(r["location"])]
+            c.executemany("UPDATE listings SET us_ok = 1 WHERE id = ?", fixed)
 
     def save(self, items: Iterable[Listing], today: str | None = None) -> tuple[int, int]:
         """Store a refresh. Returns (new, already known). The same job seen on two sites

@@ -417,3 +417,10 @@ def test_company_endpoints(board: Any) -> None:  # noqa: F811
         == 409
     )
     assert c.get("/api/companies")["companies"][0]["via"] == "config"
+
+
+def test_us_places_count_as_open_to_us() -> None:
+    for place in ("Dallas, Texas", "Austin, TX", "Remote", "", "New York, New York", "USA"):
+        assert explore.open_to_us(place), place
+    for place in ("Germany", "Toronto, ON", "London, United Kingdom", "Berlin, Berlin"):
+        assert not explore.open_to_us(place), place
