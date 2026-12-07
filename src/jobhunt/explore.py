@@ -30,9 +30,9 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from jobhunt import discover
 from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
-from jobhunt.posting import PostingError, fetch_html, html_to_text
+from jobhunt.posting import PostingError, fetch_api, fetch_html, html_to_text
 from jobhunt.search import drop_reason, has_job_type, is_remote
-from jobhunt.sources import READERS, dice_search_url, topic_words
+from jobhunt.sources import dice_search_url, read_board, topic_words
 
 Fetch = Callable[[str], str]
 Say = Callable[[str], None]
@@ -366,7 +366,9 @@ def dice(cfg: Config, fetch: Fetch, pages: int = 3) -> list[Listing]:
     return out
 
 
-def portal_listings(portal: str, slug: str, fetch: Fetch) -> list[Listing]:
+def portal_listings(
+    portal: str, slug: str, fetch: Fetch, seen: Callable[[str], bool] | None = None
+) -> list[Listing]:
     return [
         Listing(
             url=job.url,
@@ -380,7 +382,7 @@ def portal_listings(portal: str, slug: str, fetch: Fetch) -> list[Listing]:
             posted=job.date_posted or "",
             description=job.description or "",
         )
-        for job in READERS[portal](slug, fetch)
+        for job in read_board(portal, slug, fetch, seen)
     ]
 
 
@@ -401,7 +403,7 @@ def read_portals(
     def one(entry: str) -> list[Listing] | Exception:
         portal, slug = entry.split(":", 1)
         try:
-            return portal_listings(portal, slug, fetch)
+            return portal_listings(portal, slug, fetch, store.has_url)
         except (PostingError, ValueError, KeyError, TypeError) as exc:
             return exc
 
@@ -835,6 +837,13 @@ class ListingStore:
                 (name, today or date.today().isoformat(), result),
             )
 
+    def has_url(self, url: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM listings WHERE url = ?", (normalize_url(url),)
+            ).fetchone()
+        return row is not None
+
     def company_names(self) -> list[str]:
         """Companies in Explore, most recently found first."""
         with self._lock:
@@ -892,7 +901,9 @@ class RefreshReport:
         return "; ".join(parts) + "."
 
 
-def _fetch_big(url: str) -> str:
+def _fetch_big(url: str, data: dict[str, Any] | None = None) -> str:
+    if data is not None:  # Workday's job list is a POST
+        return fetch_api(url, data)
     return fetch_html(url, limit=30_000_000)
 
 

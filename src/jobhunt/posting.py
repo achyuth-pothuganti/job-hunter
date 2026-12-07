@@ -62,6 +62,30 @@ def fetch_html(url: str, limit: int = MAX_BYTES) -> str:
     return body.decode(resp.encoding or "utf-8", errors="replace")
 
 
+API_AGENT = "JobHunter/1.0 (personal job search)"
+
+
+def fetch_api(url: str, data: dict[str, Any] | None = None, limit: int = 30_000_000) -> str:
+    """A public job list (company career pages, Common Crawl): says who is asking, sends
+    JSON when data is given (Workday), and never waits more than 20 seconds."""
+    import requests
+
+    headers = {"user-agent": API_AGENT, "accept": "application/json, text/html;q=0.9"}
+    try:
+        if data is None:
+            resp = requests.get(url, headers=headers, timeout=20, stream=True)
+        else:
+            resp = requests.post(url, headers=headers, json=data, timeout=20, stream=True)
+    except requests.RequestException as exc:
+        raise PostingError(f"couldn't reach the page ({exc.__class__.__name__})") from exc
+    if resp.status_code in (401, 403, 429, 999):
+        raise PostingError(f"the site blocked the request (HTTP {resp.status_code})")
+    if resp.status_code != 200:
+        raise PostingError(f"the page answered HTTP {resp.status_code}")
+    body = resp.raw.read(limit, decode_content=True)
+    return body.decode(resp.encoding or "utf-8", errors="replace")
+
+
 def html_to_text(html: str) -> str:
     from markdownify import markdownify
 

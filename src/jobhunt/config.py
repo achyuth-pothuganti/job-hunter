@@ -58,7 +58,16 @@ class Config:
         return self.root / "tailored"
 
 
-PORTALS = ("greenhouse", "lever", "ashby", "workable", "smartrecruiters")
+PORTALS = (
+    "greenhouse", "lever", "ashby", "workable", "smartrecruiters", "paylocity", "cats", "workday",
+)  # fmt: skip
+# What the id after "portal:" looks like, for each hiring system.
+PORTAL_IDS = {
+    "paylocity": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    "cats": r"[a-z0-9-]+/\d+",
+    "workday": r"[a-z0-9_-]+/wd\d+/[a-z0-9_.-]+",
+}
+SLUG_ID = r"[a-z0-9_.-]+"
 RESUME_MODES = ("honest", "off")  # there is no other mode: tailoring never invents anything
 JOB_TYPES = ("", "contract", "fulltime", "parttime", "temporary", "internship")
 
@@ -105,11 +114,12 @@ def load(root: Path | None = None) -> Config:
     cfg.companies = [str(c).strip().lower() for c in cfg.companies or []]
     for entry in cfg.companies:
         portal, _, slug = entry.partition(":")
-        valid_slug = re.fullmatch(r"[a-z0-9_.-]+", slug)
+        valid_slug = re.fullmatch(PORTAL_IDS.get(portal, SLUG_ID), slug)
         if portal not in PORTALS or not valid_slug:
             raise ConfigError(
                 f"companies: '{entry}' should look like greenhouse:gitlab, lever:name, "
-                "ashby:name, workable:name or smartrecruiters:name (the name from the "
+                "ashby:name, workable:name, smartrecruiters:name, paylocity:{guid}, "
+                "cats:{sub}/{portal id} or workday:{tenant}/wd5/{site} (taken from the "
                 "company's job-board link)"
             )
     if not 1 <= int(cfg.resume_max_pages) <= 8:

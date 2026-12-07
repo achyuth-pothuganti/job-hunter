@@ -26,11 +26,13 @@ from datetime import date, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from jobhunt.config import PORTALS
 from jobhunt.posting import PostingError
 
 Fetch = Callable[[str], str]
 
+# Systems whose board name can be guessed from a company's name. (Paylocity, CATS and
+# Workday ids can't be guessed: they come from real links only.)
+SLUG_PORTALS = ("greenhouse", "lever", "ashby", "workable", "smartrecruiters")
 NAMES_PER_REFRESH = 60
 LINKS_PER_REFRESH = 60
 AT_ONCE = 8
@@ -47,13 +49,15 @@ PORTAL_NAMES = {
 
 PER_HOST = {"workable.com": 1}  # Workable answers 429 quickly; the others take a few at once
 DEFAULT_PER_HOST = 4
-RETRY_PAUSE = 3.0  # seconds before trying a rate-limited address once more
+RETRY_PAUSE = 3.0  # seconds before trying a rate-limited address again (then 3x longer)
+RETRIES = 2
 
 
 def polite(fetch: Fetch) -> Fetch:
-    """fetch, but with at most a few requests to each hiring system at once, and one more
-    try after a pause when a site says "too many requests" (HTTP 429). A site that still
-    says so is left alone for the rest of this round (make a new one for the next)."""
+    """fetch, but with at most a few requests to each hiring system at once, and up to
+    RETRIES more tries, each after a longer pause, when a site says "too many requests"
+    (HTTP 429). A site that still says so is left alone for the rest of this round (make a
+    new one for the next)."""
     gates: dict[str, threading.Semaphore] = {}
     resting: set[str] = set()
     lock = threading.Lock()
@@ -62,25 +66,25 @@ def polite(fetch: Fetch) -> Fetch:
         host = urlsplit(url).hostname or ""
         return next((h for h in PER_HOST if host.endswith(h)), host)
 
-    def get(url: str) -> str:
+    def get(url: str, **kw: Any) -> str:
         key = site(url)
         with lock:
             if key not in gates:
                 gates[key] = threading.Semaphore(PER_HOST.get(key, DEFAULT_PER_HOST))
             gate = gates[key]
         with gate:
-            for attempt in (1, 2):
+            for attempt in range(1, RETRIES + 2):
                 if key in resting:
                     raise PostingError(f"{key} asked us to slow down (HTTP 429)")
                 try:
-                    return fetch(url)
+                    return fetch(url, **kw)
                 except PostingError as exc:
                     if "HTTP 429" not in str(exc):
                         raise
-                    if attempt == 2:
+                    if attempt > RETRIES:
                         resting.add(key)
                         raise
-                time.sleep(RETRY_PAUSE)
+                time.sleep(RETRY_PAUSE * 3 ** (attempt - 1))  # 3 s, then 9 s
         raise AssertionError("unreachable")
 
     return get
@@ -294,7 +298,7 @@ def find_by_name(name: str, fetch: Fetch, via: str = "name") -> Found | None:
     clearly and nothing was found elsewhere."""
     unsure: Unsure | None = None
     for slug in slug_guesses(name):
-        for portal in PORTALS:
+        for portal in SLUG_PORTALS:
             try:
                 got = check(portal, slug, fetch, name)
             except Unsure as exc:

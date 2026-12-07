@@ -1,5 +1,5 @@
 """Job sources besides JobSpy: Dice, and company career portals (Greenhouse, Lever, Ashby,
-Workable, SmartRecruiters).
+Workable, SmartRecruiters, Paylocity, CATS and Workday).
 
 Dice: its search page lists job links (filtered to remote + contract by Dice itself), and
 each job page carries a schema.org JobPosting record, read by posting.from_jsonld.
@@ -24,7 +24,7 @@ from jobhunt.config import Config
 from jobhunt.db import Job, normalize_url
 from jobhunt.posting import PostingError, fetch_html, from_jsonld, html_to_text
 
-Fetch = Callable[[str], str]  # url -> body text
+Fetch = Callable[..., str]  # url (and JSON data to POST, for Workday) -> body text
 Known = Callable[[str], bool]  # is this link already in your list?
 
 # --- Dice ------------------------------------------------------------------------------
@@ -268,13 +268,216 @@ def smartrecruiters(slug: str, fetch: Fetch) -> list[Job]:
     return out
 
 
-READERS: dict[str, Callable[[str, Fetch], list[Job]]] = {
+# --- Paylocity, CATS (staffing agencies) and Workday ----------------------------------
+
+
+def _page_data(html_text: str) -> dict[str, Any]:
+    """The `window.pageData = {...};` object a Paylocity jobs page carries."""
+    at = html_text.find("window.pageData")
+    start = html_text.find("{", at) if at >= 0 else -1
+    if start < 0:
+        raise PostingError("Paylocity page not readable (no job data on it)")
+    try:
+        data, _ = json.JSONDecoder().raw_decode(html_text[start:])
+    except ValueError as exc:
+        raise PostingError("Paylocity page not readable") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def paylocity(guid: str, fetch: Fetch) -> list[Job]:
+    """recruiting.paylocity.com/recruiting/jobs/All/{guid}: the list has no descriptions;
+    the full posting is read when you add the job."""
+    data = _page_data(fetch(f"https://recruiting.paylocity.com/recruiting/jobs/All/{guid}"))
+    name = str(data.get("ModuleTitle") or "").strip() or "Paylocity company"
+    out = []
+    for j in data.get("Jobs") or []:
+        if j.get("IsInternal"):
+            continue
+        title = str(j.get("JobTitle") or "").strip()
+        place = j.get("JobLocation") or {}
+        where = str(j.get("LocationName") or "").strip()
+        city = ", ".join(str(place[k]).title() if k == "City" else str(place[k])
+                         for k in ("City", "State") if place.get(k))  # fmt: skip
+        location = f"{where} ({city})" if city and city.lower() not in where.lower() else where
+        remote = True if j.get("IsRemote") else (False if "hybrid" in where.lower() else None)
+        out.append(
+            Job(
+                url=f"https://recruiting.paylocity.com/recruiting/jobs/Details/{j['JobId']}/{guid}",
+                title=title,
+                company=name,
+                location=location or None,
+                remote=remote,
+                job_type=_contract_label(title, "", ""),
+                date_posted=_iso_date(j.get("PublishedDate")),
+                description=html_to_text(str(j.get("Description") or "")),
+                site="paylocity",
+            )
+        )
+    return out
+
+
+CATS_ROW = re.compile(r'<a[^>]+class="table-row"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S)
+CATS_MAX_PAGES = 100  # job pages read per company per run (only ones not seen before)
+
+
+def _cell(row: str, label: str) -> str:
+    m = re.search(rf'data-label="{label}"[^>]*>(.*?)</div>', row, re.S)
+    return html.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).strip() if m else ""
+
+
+def _cats_field(text: str, name: str) -> str:
+    m = re.search(rf"^\s*{name}:\s*(.+?)\s*$", text, re.M | re.I)
+    return m.group(1).strip() if m else ""
+
+
+def cats(slug: str, fetch: Fetch, seen: Known | None = None) -> list[Job]:
+    """{sub}.catsone.com/careers/{portalId}/jobs: the list gives title and place; each new
+    job page gives the type (og:description "Type: Contract") and the description."""
+    from bs4 import BeautifulSoup
+
+    sub, portal_id = slug.split("/", 1)
+    base = f"https://{sub}.catsone.com"
+    page = fetch(f"{base}/careers/{portal_id}/jobs")
+    m = re.search(r"<title>[^<|]*\|\s*([^<]+)</title>", page)
+    name = html.unescape(m.group(1)).strip() if m else sub.replace("-", " ").title()
+    out = []
+    read = 0
+    for href, row in CATS_ROW.findall(page):
+        if f"/careers/{portal_id}/jobs/" not in href:
+            continue
+        url = href if href.startswith("http") else f"{base}{href}"
+        title_m = re.search(r'class="[^"]*title-cell[^"]*"[^>]*>(.*?)</div>', row, re.S)
+        title = html.unescape(re.sub(r"<[^>]+>", " ", title_m.group(1) if title_m else "")).strip()
+        location = _cell(row, "Location")
+        kind, description, posted = "", "", None
+        if (seen is None or not seen(url)) and read < CATS_MAX_PAGES:
+            read += 1
+            try:
+                job_page = fetch(url)
+            except PostingError:
+                job_page = ""
+            soup = BeautifulSoup(job_page, "html.parser")
+            meta = soup.find("meta", attrs={"property": "og:description"})
+            summary = str(meta.get("content") or "") if meta else ""
+            kind = _cats_field(summary, "Type")
+            location = _cats_field(summary, "Location") or location
+            body = soup.select_one(".job-description")
+            description = html_to_text(str(body)) if body else summary
+            when = re.search(r'datePosted\\?",\s*\[\\?"D\\?",\s*(\d{10,13})\]', job_page)
+            posted = _iso_date(int(when.group(1))) if when else None
+        out.append(
+            Job(
+                url=url,
+                title=title,
+                company=name,
+                location=location or None,
+                remote=True if "remote" in f"{location} {kind}".lower() else None,
+                job_type=_contract_label(title, kind, description),
+                date_posted=posted,
+                description=description,
+                site="cats",
+            )
+        )
+    return out
+
+
+WORKDAY_MAX = 200  # jobs listed per company
+WORKDAY_DETAILS = 40  # detail pages read per company per run (remote/contract, new only)
+
+
+def _workday_posted(text: str, today: datetime | None = None) -> str | None:
+    """'Posted Today', 'Posted Yesterday', 'Posted 3 Days Ago', 'Posted 30+ Days Ago'."""
+    day = (today or datetime.now(UTC)).date()
+    t = (text or "").lower()
+    if "today" in t:
+        return day.isoformat()
+    if "yesterday" in t:
+        return (day - timedelta(days=1)).isoformat()
+    m = re.search(r"(\d+)\+?\s*days?", t)
+    return (day - timedelta(days=int(m.group(1)))).isoformat() if m else None
+
+
+def workday(slug: str, fetch: Fetch, seen: Known | None = None) -> list[Job]:
+    """{tenant}.{wdN}.myworkdayjobs.com/{site}: the jobs API needs the exact tenant, wd
+    number and site from a real career link. Details are read only for new postings that
+    look remote or contract."""
+    tenant, wd, site = slug.split("/", 2)
+    base = f"https://{tenant}.{wd}.myworkdayjobs.com"
+    api = f"{base}/wday/cxs/{tenant}/{site}"
+    postings: list[dict[str, Any]] = []
+    offset = total = 0
+    while offset < WORKDAY_MAX:
+        body = {"limit": 20, "offset": offset, "searchText": "", "appliedFacets": {}}
+        try:
+            data = json.loads(fetch(f"{api}/jobs", data=body))
+        except ValueError as exc:
+            raise PostingError("Workday site not readable (check the career link)") from exc
+        if not isinstance(data, dict):
+            raise PostingError("Workday site not readable (check the career link)")
+        batch = data.get("jobPostings") or []
+        if offset == 0:  # only the first page says how many there are
+            total = int(data.get("total") or 0)
+        postings += batch
+        offset += 20
+        if len(batch) < 20 or offset >= total:
+            break
+    out = []
+    details = 0
+    for p in postings[:WORKDAY_MAX]:
+        path = str(p.get("externalPath") or "")
+        if not path:
+            continue
+        url = f"{base}/{site}{path}"
+        title = str(p.get("title") or "").strip()
+        location = str(p.get("locationsText") or "")
+        kind, description, posted = "", "", _workday_posted(str(p.get("postedOn") or ""))
+        likely = "remote" in location.lower() or "contract" in title.lower()
+        if likely and (seen is None or not seen(url)) and details < WORKDAY_DETAILS:
+            details += 1
+            try:
+                info = json.loads(fetch(f"{api}{path}")).get("jobPostingInfo") or {}
+            except (PostingError, ValueError, AttributeError):
+                info = {}
+            kind = str(info.get("timeType") or "")
+            description = html_to_text(str(info.get("jobDescription") or ""))
+            location = str(info.get("location") or location)
+            if info.get("remoteType"):
+                location = f"{location} ({info['remoteType']})"
+            posted = _iso_date(info.get("startDate")) or posted
+        out.append(
+            Job(
+                url=url,
+                title=title,
+                company=tenant.replace("-", " ").title(),
+                location=location or None,
+                remote=True if "remote" in location.lower() else None,
+                job_type=_contract_label(title, kind, description),
+                date_posted=posted,
+                description=description,
+                site="workday",
+            )
+        )
+    return out
+
+
+READERS: dict[str, Callable[..., list[Job]]] = {
     "greenhouse": greenhouse,
     "lever": lever,
     "ashby": ashby,
     "workable": workable,
     "smartrecruiters": smartrecruiters,
+    "paylocity": paylocity,
+    "cats": cats,
+    "workday": workday,
 }
+READS_DETAILS = {"cats", "workday"}  # readers that skip detail pages for jobs already seen
+
+
+def read_board(portal: str, slug: str, fetch: Fetch, seen: Known | None = None) -> list[Job]:
+    """One company's jobs, from any of the hiring systems."""
+    if portal in READS_DETAILS:
+        return READERS[portal](slug, fetch, seen)
+    return READERS[portal](slug, fetch)
 
 
 def _fetch_big(url: str) -> str:
@@ -300,7 +503,7 @@ def portal_jobs(
         portal, slug = entry.split(":", 1)
         label = f"{slug} careers ({portal})"
         try:
-            jobs = READERS[portal](slug, fetch)
+            jobs = read_board(portal, slug, fetch)
         except (PostingError, ValueError, KeyError) as exc:
             errors.append(f"{label}: couldn't read the job board ({exc})")
             continue
