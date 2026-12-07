@@ -447,7 +447,7 @@ class Board:
             "sources": explore.SOURCES,
             "terms": self.cfg.search_terms,
             "adzuna": az.public(),
-            "adzuna_per_refresh": min(len(self.cfg.search_terms), az.calls_left),
+            "adzuna_per_refresh": min(explore.ADZUNA_PAGES, az.calls_left),
         }
 
     def explore_one(self, listing_id: str) -> dict[str, Any]:
@@ -459,7 +459,7 @@ class Board:
     def explore_refresh(self, body: dict[str, Any]) -> dict[str, Any]:
         az = explore.load_adzuna(self.cfg.root)
         use_adzuna = bool(body.get("adzuna")) and az.ready
-        calls = min(len(self.cfg.search_terms), az.calls_left) if use_adzuna else 0
+        calls = min(explore.ADZUNA_PAGES, az.calls_left) if use_adzuna else 0
         if use_adzuna and calls <= 0:
             raise HttpError(HTTPStatus.CONFLICT, "No Adzuna calls left in your budget.")
 

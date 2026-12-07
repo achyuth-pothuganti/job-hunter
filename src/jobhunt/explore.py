@@ -30,7 +30,7 @@ from jobhunt.config import Config
 from jobhunt.db import Job, dedupe_key, normalize_url
 from jobhunt.posting import PostingError, fetch_html, html_to_text
 from jobhunt.search import drop_reason, has_job_type, is_remote
-from jobhunt.sources import READERS, dice_search_url
+from jobhunt.sources import READERS, dice_search_url, topic_words
 
 Fetch = Callable[[str], str]
 Say = Callable[[str], None]
@@ -468,44 +468,65 @@ def _take_call(root: Path) -> AdzunaSettings | None:
         return s
 
 
-def adzuna_url(s: AdzunaSettings, term: str, cfg: Config) -> str:
+ADZUNA_PAGES = 2  # calls per refresh: 50 jobs each
+
+
+def adzuna_words(cfg: Config) -> tuple[str, str]:
+    """(any of, all of): your skills, and what every posting must say somewhere."""
+    broad = {"aws", "azure", "gcp", "cloud", "sql"}  # alone, these pull in every IT job
+    any_of = " ".join(w for w in topic_words(cfg) if w not in broad) or " ".join(cfg.search_terms)
+    must = [w for w, on in (("remote", cfg.remote_only), ("contract", cfg.job_type == "contract"))
+            if on]  # fmt: skip
+    return any_of, " ".join(must)
+
+
+def adzuna_url(s: AdzunaSettings, cfg: Config, page: int = 1) -> str:
+    """One broad search: any of your skills, plus 'remote' and 'contract' anywhere in the
+    posting. (Adzuna's own contract filter misses most US ads: they leave that field empty.)"""
+    any_of, must = adzuna_words(cfg)
     params: dict[str, Any] = {
         "app_id": s.app_id,
         "app_key": s.app_key,
         "results_per_page": 50,
-        "what": f"{term} remote" if cfg.remote_only else term,
-        "sort_by": "date",
+        "what_or": any_of,
         "max_days_old": max(1, (cfg.hours_old or 24 * 14) // 24),
         "content-type": "application/json",
     }
-    if cfg.job_type == "contract":
-        params["contract"] = 1
-    elif cfg.job_type == "fulltime":
-        params["full_time"] = 1
-    return "https://api.adzuna.com/v1/api/jobs/us/search/1?" + urlencode(params)
+    if must:
+        params["what_and"] = must
+    skip = " ".join(w for w in cfg.exclude_title_words if " " not in w)
+    if skip:
+        params["what_exclude"] = skip
+    return f"https://api.adzuna.com/v1/api/jobs/us/search/{page}?" + urlencode(params)
 
 
 def adzuna(
     cfg: Config, fetch: Fetch, *, max_calls: int, say: Say = lambda _m: None
 ) -> tuple[list[Listing], int]:
-    """One call per search term, never past your budget. Returns (listings, calls made)."""
+    """Page after page of one search, never past your budget. Returns (listings, calls)."""
     out: list[Listing] = []
     made = 0
-    for term in cfg.search_terms[:max_calls]:
+    any_of, must = adzuna_words(cfg)
+    label = f"Adzuna: {any_of}" + (f" + {must}" if must else "")
+    for page in range(1, max_calls + 1):
         s = _take_call(cfg.root)
         if s is None:
             say("Adzuna: no calls left in the budget you set.")
             break
         made += 1
         try:
-            data = json.loads(fetch(adzuna_url(s, term, cfg)))
+            data = json.loads(fetch(adzuna_url(s, cfg, page)))
         except PostingError as exc:
             msg = str(exc).replace(s.app_key, "…").replace(s.app_id, "…")
             if "401" in msg or "403" in msg:
                 msg = "Adzuna refused the App ID / Key (is the account activated?)"
             raise PostingError(msg) from None
-        for j in data.get("results") or []:
+        results = data.get("results") or []
+        for j in results:
             loc = (j.get("location") or {}).get("display_name") or ""
+            kind = str(j.get("contract_type") or "")
+            if not kind and "contract" in must:
+                kind = "contract (the posting mentions it)"
             out.append(
                 Listing(
                     url=str(j.get("redirect_url") or ""),
@@ -513,13 +534,16 @@ def adzuna(
                     title=_plain(str(j.get("title") or "")),
                     company=str((j.get("company") or {}).get("display_name") or ""),
                     location=str(loc),
-                    job_type=str(j.get("contract_type") or ""),
+                    remote=True if "remote" in must else None,
+                    job_type=kind,
                     salary=_pay(j.get("salary_min"), j.get("salary_max"), "yearly"),
                     posted=_day(j.get("created")),
                     description=_plain(str(j.get("description") or "")),
-                    search=term,
+                    search=label,
                 )
             )
+        if len(results) < 50:
+            break
     return out, made
 
 

@@ -85,6 +85,7 @@ class Web:
     def __init__(self) -> None:
         self.urls: list[str] = []
         self.adzuna_status = 200
+        self.adzuna_full = False
 
     def __call__(self, url: str) -> str:
         self.urls.append(url)
@@ -101,14 +102,22 @@ class Web:
         if "adzuna.com" in url:
             if self.adzuna_status != 200:
                 raise PostingError(f"the site blocked the request (HTTP {self.adzuna_status})")
-            return json.dumps(ADZUNA)
+            if not self.adzuna_full:
+                return json.dumps(ADZUNA)
+            page = url.split("/search/")[1].split("?")[0]
+            one = ADZUNA["results"][0]
+            return json.dumps({"results": [
+                one | {"title": f"Python Developer {page}-{n}",
+                       "redirect_url": f"https://www.adzuna.com/land/ad/{page}{n}"}
+                for n in range(50)
+            ]})  # fmt: skip
         raise PostingError("unexpected")
 
 
 @pytest.fixture
 def cfg(home: Path) -> config.Config:
     c = config.load(home)
-    c.search_terms = ["python developer", "django developer"]
+    c.search_terms = ["python developer", "django developer"]  # topics: python, django
     c.exclude_title_words = ["junior"]
     c.remote_only, c.job_type = True, "contract"
     return c
@@ -163,12 +172,14 @@ def test_adzuna_budget_is_never_exceeded(cfg: config.Config) -> None:
     assert (cfg.root / "adzuna.json").stat().st_mode & 0o077 == 0
     store = explore.ListingStore(explore.store_path(cfg))
     web = Web()
-    first = explore.refresh(cfg, store, fetch=web, use_adzuna=True, adzuna_calls=5, sources=[])
-    assert first.adzuna_calls == 2  # one per search term
+    web.adzuna_full = True  # 50 results a page: keeps paging
+    first = explore.refresh(cfg, store, fetch=web, use_adzuna=True, adzuna_calls=2, sources=[])
+    assert first.adzuna_calls == 2
     calls = [u for u in web.urls if "adzuna" in u]
-    assert len(calls) == 2 and "contract=1" in calls[0] and "remote" in calls[0]
+    assert "/search/1?" in calls[0] and "/search/2?" in calls[1]
+    assert "what_or=python+django" in calls[0] and "what_and=remote+contract" in calls[0]
     row = next(r for r in store.rows() if r["source"] == "adzuna")
-    assert row["title"] == "Python Developer" and row["contract"]
+    assert row["title"].startswith("Python Developer") and row["contract"] and row["remote"]
     second = explore.refresh(cfg, store, fetch=web, use_adzuna=True, adzuna_calls=5, sources=[])
     assert second.adzuna_calls == 1  # the budget (3) ran out
     assert explore.load_adzuna(cfg.root).calls_left == 0

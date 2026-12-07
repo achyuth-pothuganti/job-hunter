@@ -34,6 +34,8 @@ function h(tag, props, ...kids) {
   return el;
 }
 const $ = (id) => document.getElementById(id);
+// replaceChildren, minus skipped items (it would print a `cond && el` that's false as "false").
+const put = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== false && k !== null && k !== undefined && k !== ""));
 
 // --- API -----------------------------------------------------------------------------
 async function api(path, body) {
@@ -110,7 +112,7 @@ function renderRules() {
   const s = state.settings;
   if (!s) return;
   const rules = $("rules");
-  rules.replaceChildren(
+  put(rules,
     h("span", { text: "Your rules:" }),
     s.remote_only && h("span", { class: "rule", text: "Remote only" }),
     s.job_type && h("span", { class: "rule", text: `${s.job_type[0].toUpperCase()}${s.job_type.slice(1)} only` }),
@@ -129,13 +131,13 @@ function renderTask() {
   box.className = `task ${t.state === "running" ? "" : t.state}`;
   const msgs = h("div", { class: "msgs" }, (t.messages.length ? t.messages : ["Starting…"]).slice(-6).map((m) => h("div", { text: m })));
   const cost = t.cost_usd ? ` · Claude usage $${t.cost_usd.toFixed(2)}` : "";
-  box.replaceChildren(
+  box.replaceChildren(...[ // replaceChildren would print a skipped (false) item as "false"
     t.state === "running" ? h("div", { class: "spinner" }) : h("span", { text: t.state === "done" ? "✓" : "!" }),
     h("div", {}, h("b", { text: t.label }), h("div", { class: "muted", text: t.state === "running" ? "working…" : `${t.state}${cost}` })),
     msgs,
     t.state === "error" && t.label === "Add a job" && lastAdd.link && h("button", { class: "secondary small", onclick: () => openAdd(lastAdd.link, "", "Paste the job description below (open the job, select all of its description, copy), then press Add and score."), text: "Paste description" }),
     t.state !== "running" && h("button", { class: "ghost small", onclick: () => { box.hidden = true; state.task = null; }, text: "Dismiss" }),
-  );
+  ].filter(Boolean));
   msgs.scrollTop = msgs.scrollHeight;
 }
 
@@ -721,7 +723,7 @@ function renderExplore() {
     list.replaceChildren(h("div", { class: "ex-empty", text: "Nothing matches these filters. Untick some on the left." }));
   } else {
     const shown = rows.slice(0, ex.limit);
-    list.replaceChildren(...shown.map(exploreRow),
+    put(list, shown.map(exploreRow),
       rows.length > shown.length && h("button", { class: "ghost ex-more", onclick: () => { ex.limit += 200; renderExplore(); }, text: `Show ${Math.min(200, rows.length - shown.length)} more` }));
   }
   updateAddButton();
