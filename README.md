@@ -76,41 +76,81 @@ Interviewing → Offer** (and Closed). Drag a card to change its status. Click o
 
 ### Explore (many listings, you filter)
 
-Click **Explore** at the top. **Refresh listings** pulls hundreds of listings for your search
-terms from Himalayas, Jobicy, Remote OK, Remotive, Dice and company career pages
-(a minute or two, no AI, kept in `~/JobHunt/explore.db` for 21 days). Everything found is
-kept and shown: no filter is on until you pick one. **Filters** (it shows how many are on)
-opens the panel: remote, contract, open to US, pay listed, software roles, hide your
-excluded titles/companies, hide jobs on your board, posted within, sources, companies to
-hide; **Clear all** turns them off. Your picks are remembered in this browser. Tick jobs
-and **Add selected** (or **Add** on one): only then is each job read in full and scored, and
-it appears on your board.
+Click **Explore** at the top. **Refresh listings** pulls listings for your search terms from
+Himalayas, Jobicy, Remote OK, Remotive, Dice and company career pages (a few minutes, no AI,
+kept in `~/JobHunt/explore.db` for 21 days). Everything found is kept: no filter is on until
+you pick one, and search, filters and sorting run on this Mac's database, 50 listings at a
+time, so it stays quick with tens of thousands of listings.
+
+- **Search** (title, company, location and the full text) updates as you type.
+- **Filters**, each with how many listings it would show: location and open to US;
+  workplace (remote, hybrid, on-site); job type (contract, full-time, C2C, W2,
+  contract-to-hire); experience (junior, mid, senior, lead, from the title or "N+ years");
+  posted within; pay listed; software roles; hide your excluded titles/companies; hide jobs
+  on your board; source; company (the busiest ones are one click away); companies to hide.
+  **Filters** shows how many are on, **Clear all** turns them off, and your picks are
+  remembered in this browser.
+- **Sort**: *Best match for you* (when you have a resume), *Newest* or *Pay*. The match %
+  on each card is plain word matching, no AI: the share of your resume's skills the listing
+  mentions and how many words of its title are in your own titles and skills. It is worked
+  out when a listing is saved and again when your resume changes.
+
+Tick jobs and **Add selected** (or **Add** on one): only then is each job read in full and
+scored by Claude, and it appears on your board.
 
 Adzuna is optional: **Add Adzuna key…** saves your App ID and Key on this Mac only
 (`~/JobHunt/adzuna.json`, never shown again). It is used only when you tick *Use Adzuna this
 time*: one call per search term, and never past the call limit you set (the free trial has
 25 calls in total).
 
-#### Company career pages (found for you)
+#### Career pages
 
-Many companies post every opening on Greenhouse, Lever, Ashby, Workable or SmartRecruiters,
-each with a free public job list. Explore reads the whole list of every company it
-*watches* and keeps the software roles. Each refresh also looks for new ones:
+Many companies post every opening on a hiring system with a free public job list. Explore
+reads those lists directly, from eight systems: Greenhouse, Lever, Ashby, Workable,
+SmartRecruiters, Paylocity, CATS (used by staffing agencies) and Workday. It never logs in
+anywhere, never fills in or sends an application, and asks politely: at most 8 requests at
+a time (one at a time for Workable), saying who it is (`JobHunter/1.0 (personal job
+search)`), with timeouts, and a site that answers "too many requests" (HTTP 429) is asked
+again after a pause, then left alone until the next run. A 429 never counts as "not found".
 
-- **Links**: a listing (or a job on your board) that points at, say,
-  `boards.greenhouse.io/acme/...` means Acme's board is watched from now on.
-- **Names**: up to 60 company names from Explore and your board are tried under a few likely
-  board names (`acmedata`, `acme-data`, without Inc/LLC/Corp or words like Labs) on all five
-  systems, 8 at a time. A guess counts only if it is that company: Greenhouse, Workable and
-  SmartRecruiters must give the same company name; Lever and Ashby give no name, so one of
-  their postings must mention it. A name with no board is not tried again for 30 days; a
-  site that says "too many requests" is left alone until the next refresh.
+**How companies are found** (all by themselves):
 
-**Company career pages: N watched · Manage…** (under Sources) lists them, with how many
-jobs each had. **Add** takes a job-board link, the company's own careers page (it finds the
-board link on it) or a name. **Remove** stops reading one, and a refresh never adds it back.
-Two companies can share a name (a Workable "Notion" may not be the Notion you know): if one
-looks wrong, remove it. The ones in `companies:` in config.yaml are always read.
+- **Links**: any listing, or job on your board, whose posting or apply link points at one
+  of the eight systems (`boards.greenhouse.io/acme/...`, `recruiting.paylocity.com/...`,
+  `devselect.catsone.com/careers/25605/...`, `acme.wd5.myworkdayjobs.com/Careers/...`)
+  adds that company, once its job list loads and the company's name matches.
+- **Names**: up to 60 company names a refresh, from Explore and your board, are tried under
+  likely board names (`acmedata`, `acme-data`, without Inc/LLC/Corp or words like Labs) on
+  the five systems that use plain names, 8 at a time. A guess counts only if it is that
+  company: Greenhouse, Workable and SmartRecruiters must give the same name; Lever and
+  Ashby give none, so one of their postings must mention it. Paylocity, CATS and Workday
+  ids can't be guessed: they come from links only.
+- **Common Crawl**: `jobhunt companies seed` (or **Find more** on the board, and once a
+  week in the morning run) asks Common Crawl's public index which addresses on each
+  system it has seen, takes the company id from each, and checks a few hundred new ones
+  a run (each refresh checks 50 more while any wait).
+
+A lookup that finds nothing is remembered for 30 days.
+
+**What's read**: every active company's whole job list on each refresh and each morning run,
+config companies first, then the ones not checked for longest. Reading stops starting new
+companies after 10 minutes (`jobhunt companies check --minutes N`); the rest go first next
+time. A company whose list fails three runs in a row (an error or 404) becomes inactive.
+Every job is kept; Paylocity, SmartRecruiters and most Workday jobs come without their text,
+which is read when you add the job. When the same job is on a job board and on the
+company's own page, the company's posting is kept.
+
+**On the board**: **Companies (N)** under Sources opens the list (search it; each shows its
+system, last check and jobs found). **Add career page link** takes any job-board link, the
+company's own careers page (it finds the board link on it) or a name. **Remove** stops
+reading one, and nothing adds it back by itself. Two companies can share a name (a Workable
+"Notion" may not be the Notion you know): if one looks wrong, remove it.
+
+**In the terminal**: `jobhunt companies list`, `add <link or name>`, `remove <link or
+portal:id>`, `seed [--crawls 2 --pages 2 --check 200]`, `check [--minutes 10]`.
+
+Company ids in config.yaml look like `greenhouse:gitlab`, `paylocity:{guid}`,
+`cats:{sub}/{portal id}` and `workday:{tenant}/wd5/{site}`, all taken from a real link.
 
 ### Apply helper (Chrome, Edge, Brave, Arc)
 
@@ -237,7 +277,7 @@ site passwords or cookies and never signs in for you.
 | `job_type: contract` | Keep only contracts (C2C, W2 contract, 1099, contract-to-hire) |
 | `min_ats_to_apply: 97` | Nothing can be marked applied (board or terminal) below this ATS match |
 | `sites: [indeed, glassdoor, dice]` | All three filter remote + contract themselves. LinkedIn can't and ZipRecruiter blocks automated searches: use the Send to Job Hunter button there |
-| `companies: [greenhouse:gitlab, lever:acme, ashby:acme, workable:acme, smartrecruiters:acme]` | Company career pages checked on every search (and always read by Explore), through the hiring systems' free public job feeds. The name is the one in the company's job-board link |
+| `companies: [greenhouse:gitlab, lever:acme, workday:acme/wd5/Careers]` | Company career pages checked on every search (and always read first by Explore), through the hiring systems' free public job feeds: greenhouse, lever, ashby, workable, smartrecruiters, paylocity, cats, workday. The id is the one in the company's job-board link (see Career pages) |
 | `company_keywords: [python]` | Only career-page jobs mentioning one of these are scored (default: the specific words in your search terms) |
 | `max_tailor_per_run: 0` | Score only; tailor the ones you pick |
 | `resume_mode: off` | Never tailor by itself (`honest`, the default, tailors the best fits). No other value is accepted |
