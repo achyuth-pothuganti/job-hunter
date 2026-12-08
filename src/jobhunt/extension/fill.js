@@ -5,6 +5,7 @@
 // you click Next/Submit. LinkedIn Easy Apply is filled only if you turned that on in the
 // board's Settings: LinkedIn doesn't allow extensions that automate its site.
 // On a Dice, LinkedIn or Indeed results page it offers to send that search to Explore.
+// Elsewhere on LinkedIn (the feed, a post) it saves the one hiring post you pick (posts.js).
 // It never reads or stores passwords or cookies and never signs in for you.
 (() => {
   const BLUE = "2px solid #3b82f6";
@@ -441,8 +442,75 @@
     window.addEventListener("message", (e) => { if (e.data && e.data.jobhunt === "filled") window.__jobhuntFrameFilled = true; });
   }
   if (isTop) window.__jobhuntFrameFilled = false;
+  // --- hiring posts: save the one post you pick (posts.js) ----------------------------------
+  function postPanel() {
+    const P = window.JobHuntPosts;
+    const p = panel();
+    const line = el("div", { className: "m" });
+    let picked = null;
+    let stopPicking = () => {};
+    const close = el("button", { className: "x", textContent: "×", onclick: () => { stopPicking(); if (picked) picked.style.outline = ""; p.getRootNode().host.remove(); } });
+    add(p, close, el("b", { className: "t", textContent: "Job Hunter: save a hiring post" }), line);
+
+    async function save(post) {
+      picked = post;
+      post.style.outline = BLUE;
+      const got = P.read(post, location);
+      if (got.text.length < 20) {
+        line.className = "m bad";
+        line.textContent = "Couldn't find that post's text. Open the post on its own page and try again.";
+        return;
+      }
+      line.className = "m";
+      line.textContent = "Saving…";
+      const res = await ask({ type: "post", payload: got });
+      if (!res || !res.ok) {
+        line.className = "m bad";
+        line.textContent = `Couldn't save it: ${res ? res.error : "no answer"}`;
+        return;
+      }
+      const r = res.data.post.read;
+      const what = [r.roles.slice(0, 2).join(", "), r.company && `at ${r.company}`].filter(Boolean).join(" ");
+      line.className = "m ok";
+      line.textContent = `${res.data.new ? "Saved" : "Already saved (kept the longer text)"}${got.author ? `: ${got.author}'s post` : ""}${what ? ` (${what})` : ""}. It's on the board under Posts.`;
+      if (got.cut) add(p, el("div", { className: "m warn", textContent: "The post shows “…more”, so its text may be cut short. Click “…more” on it, then save it again to keep the whole text." }));
+    }
+
+    if (P.singlePost(path)) {
+      const post = document.querySelector(P.POST) || document.querySelector("main");
+      line.textContent = "Saves this post's text, author and links to your board (only on this Mac).";
+      add(p, el("button", { className: "pri", textContent: "Save this post", onclick: (e) => { e.target.disabled = true; save(post); } }));
+      return;
+    }
+    line.textContent = "Click the post you want to save. Only that post is read; the click doesn't open, like or follow anything. Esc cancels.";
+    let lit = null;
+    const light = (c) => { if (lit && lit !== c) lit.style.outline = ""; lit = c; if (c) c.style.outline = "2px dashed #3b82f6"; };
+    const over = (e) => light(P.container(e.target));
+    const click = (e) => {
+      const post = P.container(e.target);
+      if (!post) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      stopPicking();
+      save(post);
+    };
+    const key = (e) => { if (e.key === "Escape") { stopPicking(); line.textContent = "Cancelled."; } };
+    stopPicking = () => {
+      document.removeEventListener("mouseover", over, true);
+      document.removeEventListener("click", click, true);
+      document.removeEventListener("keydown", key, true);
+      if (lit && lit !== picked) lit.style.outline = "";
+      window.__jobhuntStop = null;
+    };
+    document.addEventListener("mouseover", over, true);
+    document.addEventListener("click", click, true);
+    document.addEventListener("keydown", key, true);
+    window.__jobhuntStop = stopPicking;
+  }
+
   const page = isTop && searchPage();
   const easyApplyOpen = [...document.querySelectorAll(EASY_APPLY)].some(visible);
+  const onPosts = isTop && window.JobHuntPosts && window.JobHuntPosts.onLinkedIn(host) && !/^\/jobs\//.test(path);
   if (page && !easyApplyOpen) searchPanel(page);
+  else if (onPosts && !easyApplyOpen) postPanel();
   else run(null);
 })();

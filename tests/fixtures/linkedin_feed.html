@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Feed (made-up page for the post saver test)</title></head>
+<body>
+<!-- Made-up people and posts in a LinkedIn-like layout; nothing here comes from LinkedIn. -->
+<pre id="result"></pre>
+<main>
+  <div class="feed-shared-update-v2" data-urn="urn:li:activity:7000000000000000001" id="p1">
+    <div class="update-components-actor">
+      <a href="https://www.linkedin.com/in/pat-example?miniProfile=x">
+        <span class="update-components-actor__title"><span aria-hidden="true">Pat Example</span></span>
+      </a>
+      <span class="update-components-actor__description"><span aria-hidden="true">Technical Recruiter at Acme Robotics</span></span>
+      <span class="update-components-actor__sub-description"><span aria-hidden="true">2d • Edited</span></span>
+    </div>
+    <div class="update-components-text" id="t1">We're hiring!
+Acme Robotics is hiring a Backend Engineer (Python) in Austin, TX.
+Apply: <a href="https://boards.greenhouse.io/acme/jobs/123" id="apply">boards.greenhouse.io/acme/jobs/123</a>
+<a href="https://www.linkedin.com/feed/hashtag/hiring">#hiring</a></div>
+    <button type="button">…more</button>
+  </div>
+  <div class="feed-shared-update-v2" data-urn="urn:li:activity:7000000000000000002" id="p2">
+    <div class="update-components-actor"><span class="update-components-actor__title"><span aria-hidden="true">Someone Else</span></span></div>
+    <div class="update-components-text">Happy to share that I started a new position!</div>
+  </div>
+</main>
+<script>
+window.LOG = [];
+window.SENT = [];
+window.addEventListener('error', (e) => LOG.push('ERROR ' + e.message));
+const _as = Element.prototype.attachShadow;
+Element.prototype.attachShadow = function (o) { return _as.call(this, { ...o, mode: 'open' }); };
+window.chrome = { runtime: { sendMessage: (msg, cb) => { SENT.push(msg); setTimeout(() => cb({ ok: true, data: {
+  new: true, post: { read: { roles: ["Backend Engineer"], company: "Acme Robotics" } } } }), 10); } } };
+// LinkedIn's own handlers: a click that reached them would open, like or follow something.
+for (const id of ["p1", "t1", "apply"]) document.getElementById(id).addEventListener("click", () => LOG.push("SITE GOT CLICK " + id));
+const s = document.createElement("script"); s.src = "posts.js"; document.body.append(s);
+s.onload = () => {
+  const f = document.createElement("script"); f.src = "fill.js"; document.body.append(f);
+  f.onload = () => setTimeout(() => {
+    const panel = document.getElementById("jobhunt-fill-panel").shadowRoot.textContent;
+    document.getElementById("apply").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    const lit = document.getElementById("p1").style.outline;
+    document.getElementById("apply").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    setTimeout(() => {
+      const after = document.getElementById("jobhunt-fill-panel").shadowRoot.textContent;
+      document.getElementById("t1").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); // picking is over
+      document.getElementById("result").textContent = JSON.stringify({ panel, lit, after, sent: SENT, log: LOG, href: location.href });
+    }, 300);
+  }, 200);
+};
+</script>
+</body></html>

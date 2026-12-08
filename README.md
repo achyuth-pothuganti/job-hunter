@@ -333,7 +333,7 @@ LinkedIn, Settings, Data privacy, *Get a copy of your data*, pick **Connections*
 emails a link. Open the .zip and pick `Connections.csv` in Settings, Connections (or run
 `jobhunt contacts import ~/Downloads/Connections.csv`; the .zip works there too). It is
 kept only on this Mac (`~/JobHunt/contacts.db`, readable only by you) and never sent to
-Claude. *Forget contacts* removes it.
+Claude (a Claude-written message sees one person's position, never their name). *Forget contacts* removes it.
 
 Matching is by the company each person listed when you downloaded the file, compared the
 way discovery compares names ("Acme Data, Inc." = "AcmeData", "Palantir Technologies" =
@@ -394,6 +394,18 @@ site passwords or cookies and never signs in for you.
   instead (look the company up in Explore): the helper fills those, and they get more
   replies. To fill Easy Apply anyway, tick *Also fill LinkedIn Easy Apply* in Settings →
   Answers (saved in `~/JobHunt/helper.json`).
+- **Save a hiring post**: on LinkedIn anywhere but job pages (your feed, someone's activity,
+  a post's own page), click the Job Hunter button. On a post's own page it offers **Save
+  this post**; in the feed it asks you to click the post you want, and that click is caught
+  so it doesn't open, like or follow anything (Esc cancels). Only that one post is read from
+  your screen: who posted it, their headline, its text, its links and its age. It never
+  scrolls, searches or expands "…more" for you (click "…more" yourself and save again to
+  keep the whole text). Posts go to the board's **Posts** view (`~/JobHunt/posts.db`), which
+  reads the roles, company, place, visa wording, links and any email the post gives, with
+  plain rules (no AI, so check them against the post), and shows who you know there. **Add
+  to board** reads the post's job link if it has one (a hiring system or careers page; never
+  a LinkedIn short link or a form), else uses the post's text, and scores it like any job.
+  You can also paste a post you saw elsewhere (your phone, Slack, Discord).
 - **Send this search to Explore**: on a Dice, LinkedIn or Indeed results page (one of your
   saved searches), click the Job Hunter button. The jobs listed there go into Explore
   (source *Your saved searches*) without AI; ones your title/company rules exclude are
@@ -447,7 +459,8 @@ site passwords or cookies and never signs in for you.
 | `explore.db` | Explore's listings, watched companies and the history behind the Reposted flag |
 | `agencies.txt` | Your known staffing agencies (edit freely) |
 | `alerts.json` | Your saved searches for alerts and the alerts schedule |
-| `contacts.db` | Your LinkedIn connections, if you imported them (name, profile link, company, position) |
+| `contacts.db` | Your LinkedIn connections, if you imported them (name, profile link, company, position), and the log of messages you sent |
+| `posts.db` | Hiring posts you saved (the post's text, author, headline, links) |
 
 ## How it stays honest
 

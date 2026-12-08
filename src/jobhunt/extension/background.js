@@ -15,10 +15,10 @@ async function board(path, body) {
 
 chrome.action.onClicked.addListener(async (tab) => {
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["workday.js", "fill.js"] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["workday.js", "posts.js", "fill.js"] });
   } catch (err) {
     // Frames on other sites can't be reached; the main page usually can.
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["workday.js", "fill.js"] }).catch(() => {});
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["workday.js", "posts.js", "fill.js"] }).catch(() => {});
   }
 });
 
@@ -30,7 +30,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       ? board(`jobs/${Number(msg.jobId)}/status`, { status: "applied" })
       : msg.type === "explore"
         ? board("explore/import", msg.payload || {})
-        : Promise.reject(new Error("unknown request"));
+        : msg.type === "post"
+          ? board("posts", msg.payload || {})
+          : Promise.reject(new Error("unknown request"));
   work.then((data) => reply({ ok: true, data }))
     .catch((err) => reply({ ok: false, error: err.message.includes("Failed to fetch")
       ? "Can't reach Job Hunter. Is the board running? (jobhunt ui)" : err.message }));

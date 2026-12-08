@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Job Hunter: Fill application",
-  "version": "1.3",
-  "description": "Fills job applications from your Job Hunter board (also Dice Easy Apply and Workday, step by step; LinkedIn Easy Apply only if you turn it on) and sends Dice, LinkedIn and Indeed searches to Explore. You click Next and Submit yourself.",
+  "version": "1.4",
+  "description": "Fills job applications from your Job Hunter board (also Dice Easy Apply and Workday, step by step; LinkedIn Easy Apply only if you turn it on) sends Dice, LinkedIn and Indeed searches to Explore, and saves a LinkedIn hiring post you pick. You click Next and Submit yourself.",
   "permissions": ["activeTab", "scripting"],
   "host_permissions": [
     "http://127.0.0.1/*",

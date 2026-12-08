@@ -345,3 +345,5 @@ p.warn { color: var(--warn); font-size: 13px; }
 .person input { flex: 1; }
 .composer { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; padding: 10px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; }
 .composer textarea { width: 100%; font: inherit; }
+#posts textarea { width: 100%; box-sizing: border-box; font: inherit; margin-bottom: 6px; }
+.post .pre { white-space: pre-wrap; max-height: 260px; overflow: auto; }

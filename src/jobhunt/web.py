@@ -38,6 +38,7 @@ from jobhunt import (
     fill,
     mail,
     outreach,
+    posts,
     resume,
     settings_file,
     signals,
@@ -279,6 +280,7 @@ class Board:
         self.tasks = Tasks(self._task_app)
         self.listings = explore.ListingStore(explore.store_path(cfg))
         self.contacts = contacts.ContactStore(contacts.path(cfg.root))
+        self.posts = posts.PostStore(posts.path(cfg.root))
         self.launch_agents: Path | None = None  # tests: a temporary folder
         self.launchctl: daily.Runner = daily._launchctl
         self.claude_desktop: Path | None = None  # tests: Claude Desktop's settings file
@@ -294,6 +296,7 @@ class Board:
         self.app.close()
         self.listings.close()
         self.contacts.close()
+        self.posts.close()
 
     # --- routes --------------------------------------------------------------------------
 
@@ -323,6 +326,21 @@ class Board:
                 case "POST", ["contacts", "forget"]:
                     self.contacts.forget()
                     return self.contacts_state()
+                case "GET", ["posts"]:
+                    return self.posts_state()
+                case "POST", ["posts"]:
+                    return self.post_save(body)
+                case "POST", ["posts", post_id, "mark"]:
+                    try:
+                        self.posts.mark(self._post_id(post_id), str(body.get("status") or ""))
+                    except ValueError as exc:
+                        raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+                    return self.posts_state()
+                case "POST", ["posts", post_id, "remove"]:
+                    self.posts.remove(self._post_id(post_id))
+                    return self.posts_state()
+                case "POST", ["posts", post_id, "add"]:
+                    return self.post_add(self._post_id(post_id))
                 case "GET", ["outreach"]:
                     return {"log": self.contacts.outreach()}
                 case "POST", ["jobs", job_id, "outreach", "draft"]:
@@ -721,6 +739,46 @@ class Board:
             raise HttpError(HTTPStatus.NOT_FOUND, "No such message.") from exc
         return {"entry": entry, "log": self.contacts.outreach()}
 
+    # --- hiring posts you saved (posts.py) -------------------------------------------------
+
+    def _post_id(self, raw: str) -> int:
+        if not raw.isdigit() or self.posts.get(int(raw)) is None:
+            raise HttpError(HTTPStatus.NOT_FOUND, "That post is gone.")
+        return int(raw)
+
+    def posts_state(self) -> dict[str, Any]:
+        items = self.posts.list()
+        people = self.contacts.at(p["read"]["company"] for p in items) if items else {}
+        for p in items:
+            p["company"] = p["read"]["company"]
+            _add_people(p, people)
+        return {"posts": items, "counts": self.posts.counts()}
+
+    def post_save(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A post from the Chrome helper (the one you picked on your screen) or pasted here."""
+        try:
+            post = posts.Post.from_dict(body, "pasted" if body.get("pasted") else "linkedin")
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        saved, new = self.posts.save(post)
+        return {"post": saved, "new": new, "counts": self.posts.counts()}
+
+    def post_add(self, post_id: int) -> dict[str, Any]:
+        """The post's job onto your board: its job link is read when it has one, else the
+        post's own text is the description. Then it's scored like any job."""
+        post = self.posts.get(post_id) or {}
+        link = next((u for u in post["read"]["links"] if posts.job_link(u)), "")
+        by = f"Posted by {post['author']}" if post.get("author") else "A hiring post"
+        if post.get("headline"):
+            by += f" ({post['headline']})"
+        text = f"{by}:\n\n{post['text']}"
+        return self.add(
+            {"link": link, "text": text},
+            label="Add a job from a post",
+            shortest=60,
+            then=lambda job: self.posts.mark(post_id, "added", job.id),
+        )
+
     def has_contacts(self) -> bool:
         return self.contacts.count()["with_company"] > 0
 
@@ -1049,7 +1107,14 @@ class Board:
 
         return self._start(f"Re-score #{job_id}", work)
 
-    def add(self, body: dict[str, Any]) -> dict[str, Any]:
+    def add(
+        self,
+        body: dict[str, Any],
+        *,
+        label: str = "Add a job",
+        then: Callable[[Job], None] | None = None,
+        shortest: int = 200,
+    ) -> dict[str, Any]:
         if body.get("links") is not None:
             return self.add_many(body)
         link = str(body.get("link") or "").strip()
@@ -1084,14 +1149,16 @@ class Board:
                     task.messages.append(f"Couldn't read the page ({exc}); using your text.")
             if posting is None:
                 task.messages.append("Reading the description you pasted...")
-                posting = from_text(app.ask, text, link or None)
+                posting = from_text(app.ask, text, link or None, shortest=shortest)
             task.messages.append("Scoring it against your resume...")
             job, new = app.add(posting)
             if not new:
                 task.messages.append(f"Already in your list as #{job.id}.")
+            if then is not None and job.id is not None:
+                then(job)
             return {"job_id": job.id, "new": new}
 
-        return self._start("Add a job", work)
+        return self._start(label, work)
 
     def add_many(self, body: dict[str, Any]) -> dict[str, Any]:
         """Many jobs at once: every job on a LinkedIn/Dice results page, or an alert email."""

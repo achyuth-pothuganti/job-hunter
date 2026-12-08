@@ -321,9 +321,10 @@ POSTING:
 """
 
 
-def from_text(ask: Ask, text: str, url: str | None = None) -> Job:
+def from_text(ask: Ask, text: str, url: str | None = None, *, shortest: int = 200) -> Job:
+    """A job from text you pasted. `shortest`: hiring posts are often a few lines."""
     text = text.strip()
-    if len(text) < 200:
+    if len(text) < shortest:
         raise PostingError("that's too short to be a job description; copy the whole posting")
     info = ask(EXTRACT_PROMPT.format(text=text[:20000]), EXTRACT_SCHEMA)
     if not info.get("title"):

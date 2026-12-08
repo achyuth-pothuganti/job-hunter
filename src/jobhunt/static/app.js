@@ -109,6 +109,7 @@ function schedulePoll() {
       $("co-status").textContent = (state.task.messages || []).slice(1).join(" ");
     }
     if (!$("today").hidden) loadToday();
+    if (!$("posts").hidden) loadPosts();
     if (!$("explore").hidden) loadExplore();
     else if (r.job_id) select(r.job_id);
     else if (state.selected) select(state.selected);
@@ -262,6 +263,65 @@ async function select(id) {
   if (!d) return;
   renderDrawer(d);
   renderBoard();
+}
+
+// --- Hiring posts you saved: one at a time, from your screen (Chrome helper) or pasted ------
+const postsUi = { show: "new" };
+
+async function loadPosts() {
+  const d = await attempt(() => api("posts"));
+  if (d) renderPosts(d);
+}
+
+function renderPosts(d) {
+  const busy = state.task && state.task.state === "running";
+  const call = async (path, body = {}) => { const r = await attempt(() => api(path, body)); if (r) renderPosts(r); };
+  const text = h("textarea", { rows: 5, placeholder: "Paste a hiring post's text (from LinkedIn on your phone, an email, a Slack or Discord message…)", "aria-label": "Post text" });
+  const link = h("input", { type: "text", placeholder: "Link to the post (optional)", "aria-label": "Post link" });
+  const author = h("input", { type: "text", placeholder: "Who posted it (optional)", "aria-label": "Who posted it" });
+  const paste = async () => {
+    const r = await attempt(() => api("posts", { text: text.value, url: link.value, author: author.value, pasted: true }));
+    if (r) { toast(r.new ? "Post saved" : "Already saved"); loadPosts(); }
+  };
+  const shown = d.posts.filter((p) => postsUi.show === "all" || p.status === postsUi.show);
+  const tab = (key, label) => h("button", { class: postsUi.show === key ? "on" : "", onclick: () => { postsUi.show = key; renderPosts(d); }, text: `${label} · ${key === "all" ? d.posts.length : d.counts[key] || 0}` });
+  const chip = (t, cls = "") => h("span", { class: `chip ${cls}`, text: t });
+  const card = (p) => {
+    const r = p.read;
+    const jobLinks = r.links.filter((u) => !/linkedin\.com/.test(u));
+    return h("div", { class: "t-row post" },
+      h("div", { class: "t-main" },
+        h("b", { text: r.roles.length ? r.roles.slice(0, 3).join(" · ") : "Hiring post" }),
+        h("div", { class: "sub" },
+          [r.company, p.author && `posted by ${p.author}`, p.headline, p.posted && `${p.posted} before you saved it`, `saved ${shortDay(p.saved)}`].filter(Boolean).join(" · ")),
+        h("div", { class: "chips" },
+          ...r.places.map((x) => chip(x)), ...r.workplace.map((x) => chip(x[0].toUpperCase() + x.slice(1))),
+          ...r.kinds.map((k) => chip(OPTION_LABELS.kind[k] || k)),
+          ...r.visa.map((v) => h("span", { class: `chip ${v === "sponsors" ? "good" : "warn"}`, title: r.visa_note, text: VISA_LABELS[v] || v })),
+          knowChip(p),
+          p.status !== "new" && chip(p.status === "added" ? `On board${p.job_id ? ` #${p.job_id}` : ""}` : "Done", "on")),
+        h("details", {}, h("summary", { text: "The post" }), h("div", { class: "pre", text: p.text })),
+        (jobLinks.length || r.emails.length) ? h("div", { class: "sub" },
+          ...jobLinks.slice(0, 3).map((u) => h("a", { href: u, target: "_blank", rel: "noopener noreferrer", text: `${new URL(u).hostname.replace(/^www\./, "")} ↗ ` })),
+          r.emails.length ? h("span", { text: ` Email in the post: ${r.emails.join(", ")}` }) : null) : null),
+      h("div", { class: "t-btns" },
+        p.status === "added" && p.job_id
+          ? h("button", { class: "secondary small", onclick: () => { showView("board"); select(p.job_id); }, text: "Open job" })
+          : h("button", { class: "primary small", disabled: busy, title: "Reads the job link in the post if there is one, else uses the post's text; then scores it like any job", onclick: () => runTask(`posts/${p.id}/add`), text: "Add to board" }),
+        p.url && h("a", { class: "btn ghost small", href: p.url, target: "_blank", rel: "noopener noreferrer", text: "Open post ↗" }),
+        p.author_url && h("a", { class: "btn ghost small", href: p.author_url, target: "_blank", rel: "noopener noreferrer", text: "Their profile ↗" }),
+        p.status !== "done" && h("button", { class: "ghost small", onclick: () => call(`posts/${p.id}/mark`, { status: "done" }), text: "Done" }),
+        h("button", { class: "ghost small", onclick: () => call(`posts/${p.id}/remove`), text: "Remove" })));
+  };
+  put($("posts"),
+    h("section", { class: "t-sec" },
+      h("div", { class: "t-head" }, h("h2", { text: "Hiring posts" }), h("span", { class: "muted", text: "“We're hiring” posts you saved, one at a time; kept only on this Mac" })),
+      h("p", { class: "muted", text: "On LinkedIn (signed in as you, in your own Chrome), click the Job Hunter button, then click a post: only that post is read, and nothing on LinkedIn is clicked for you. What it reads (roles, company, place, visa wording, links) comes from plain rules, so check it against the post." }),
+      h("div", { class: "ex-days" }, tab("new", "New"), tab("added", "On board"), tab("done", "Done"), tab("all", "All")),
+      shown.length ? h("div", { class: "t-rows" }, shown.map(card)) : h("div", { class: "muted t-empty", text: d.posts.length ? "None here." : "No posts yet." })),
+    h("section", { class: "t-sec" },
+      h("div", { class: "t-head" }, h("h2", { text: "Paste a post" })),
+      text, h("div", { class: "note-row" }, link, author, h("button", { class: "secondary", onclick: paste, text: "Save" }))));
 }
 
 // --- People you know at this job's company: a short message you edit and send yourself ----
@@ -1200,7 +1260,7 @@ async function scheduleDialog() {
   $("dlg-helper").showModal();
 }
 
-const VIEWS = ["today", "board", "explore"];
+const VIEWS = ["today", "board", "explore", "posts"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "today";
   for (const v of VIEWS) {
@@ -1212,6 +1272,7 @@ function showView(name) {
   if (name !== "board") closeDrawer();
   if (name === "explore") loadExplore();
   if (name === "today") loadToday();
+  if (name === "posts") loadPosts();
   sessionStorage.setItem("jobhunt-view", name);
 }
 
@@ -1588,6 +1649,7 @@ $("co-form").addEventListener("submit", async (e) => {
 $("v-today").addEventListener("click", () => showView("today"));
 $("v-board").addEventListener("click", () => showView("board"));
 $("v-explore").addEventListener("click", () => showView("explore"));
+$("v-posts").addEventListener("click", () => showView("posts"));
 $("ex-refresh").addEventListener("click", () => runTask("explore/refresh", {
   adzuna: $("ex-az").checked, indeed: $("ex-indeed").checked, linkedin: $("ex-linkedin").checked,
 }).then(() => { $("ex-az").checked = false; $("ex-linkedin").checked = false; }));

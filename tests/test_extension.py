@@ -43,7 +43,7 @@ def test_no_logins_no_cookies_no_submit() -> None:
     assert sorted(re.findall(r"(\w+)\.click\(\)", code)) == ["choice", "el"]
     workday = (EXT / "workday.js").read_text()
     assert workday.count(".click()") == 1 and "if (!W.safeToClick(el)) return false;" in workday
-    assert '"workday.js", "fill.js"' in (EXT / "background.js").read_text()
+    assert '"workday.js", "posts.js", "fill.js"' in (EXT / "background.js").read_text()
     assert "*://*.myworkdaysite.com/*" in hosts
     fill = (EXT / "fill.js").read_text()
     assert "LinkedIn Easy Apply" in fill and "Dice Easy Apply" in fill
@@ -52,6 +52,11 @@ def test_no_logins_no_cookies_no_submit() -> None:
     assert stop < fill.index("fillForm(data, root, flow)") and "linkedin\\.com" in fill
     assert 'type: "explore"' in fill
     assert 'msg.type === "explore"' in (EXT / "background.js").read_text()
+    # Saving a post reads the post you clicked; that click is stopped before LinkedIn sees it.
+    assert 'type: "post"' in fill and 'msg.type === "post"' in (EXT / "background.js").read_text()
+    assert "e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();" in fill
+    posts_js = (EXT / "posts.js").read_text()
+    assert "addEventListener" not in posts_js and "fetch(" not in posts_js
 
 
 def test_send_a_search_to_explore(board: Any) -> None:  # noqa: F811
@@ -164,15 +169,50 @@ def test_workday_steps_in_chrome(tmp_path: Path) -> None:
     """The whole Workday flow in headless Chrome, on this Mac only: a made-up page served
     from 127.0.0.1 under a Workday-like name. Each step is filled as it appears, demographic
     steps and Review are left alone, and nothing clicks Next."""
-    for name in ("workday.js", "fill.js"):
+    result = _in_chrome(tmp_path, "workday_flow.html", "acme.wd5.myworkdayjobs.com",
+                        ["workday.js", "fill.js"])  # fmt: skip
+    _check_workday(result)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("JOBHUNT_BROWSER_TESTS") or not Path(CHROME).exists(),
+    reason="set JOBHUNT_BROWSER_TESTS=1 (needs Google Chrome) to run the browser test",
+)
+def test_save_a_post_in_chrome(tmp_path: Path) -> None:
+    """Save a post on a made-up feed served under LinkedIn's name from 127.0.0.1: the
+    helper asks you to pick, reads only the post you clicked, and the click never reaches
+    the page (no link opened, nothing liked); after that, clicks are the page's again."""
+    out = _in_chrome(tmp_path, "linkedin_feed.html", "www.linkedin.com",
+                     ["posts.js", "fill.js"])  # fmt: skip
+    assert "Click the post you want to save" in out["panel"] and "dashed" in out["lit"]
+    [msg] = out["sent"]
+    post = msg["payload"]
+    assert msg["type"] == "post"
+    assert post["url"].endswith("/feed/update/urn:li:activity:7000000000000000001/")
+    assert post["author"] == "Pat Example" and post["posted"] == "2d"
+    assert post["headline"] == "Technical Recruiter at Acme Robotics"
+    assert post["author_url"] == "https://www.linkedin.com/in/pat-example"
+    assert "Backend Engineer (Python)" in post["text"]
+    assert "started a new position" not in post["text"]  # only the post you picked
+    assert post["links"] == ["https://boards.greenhouse.io/acme/jobs/123"] and post["cut"] is True
+    assert "Saved: Pat Example's post (Backend Engineer at Acme Robotics)" in out["after"]
+    assert "may be cut short" in out["after"]
+    # The picking click never reached the page; the next one did (text, then its post).
+    assert out["log"] == ["SITE GOT CLICK t1", "SITE GOT CLICK p1"], out["log"]
+    assert out["href"].endswith("/page.html")  # the Apply link was not followed
+
+
+def _in_chrome(tmp_path: Path, fixture: str, host: str, scripts: list[str]) -> Any:
+    """Serve a made-up page from 127.0.0.1 under `host`, run it in headless Chrome and return
+    what it wrote in <pre id=result>."""
+    for name in scripts:
         shutil.copy(EXT / name, tmp_path / name)
-    shutil.copy(Path(__file__).parent / "fixtures" / "workday_flow.html", tmp_path / "page.html")
+    shutil.copy(Path(__file__).parent / "fixtures" / fixture, tmp_path / "page.html")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
     handler.log_message = lambda *_a: None  # type: ignore[method-assign]
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        host = "acme.wd5.myworkdayjobs.com"
         out = subprocess.run(
             [CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
              f"--user-data-dir={tmp_path / 'profile'}",
@@ -185,7 +225,10 @@ def test_workday_steps_in_chrome(tmp_path: Path) -> None:
         server.shutdown()
     found = re.search(r'<pre id="result">(.*?)</pre>', out.stdout, re.S)
     assert found and found.group(1).strip(), out.stderr[-2000:]
-    result = json.loads(html.unescape(found.group(1)))
+    return json.loads(html.unescape(found.group(1)))
+
+
+def _check_workday(result: Any) -> None:
     steps = {
         title: {f["id"]: (f["value"], f["outline"]) for f in fields if "id" in f}
         for title, fields in result["snap"].items()

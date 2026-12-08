@@ -21,6 +21,7 @@
       <button class="view on" id="v-today" aria-pressed="true">Today</button>
       <button class="view" id="v-board" aria-pressed="false">My board</button>
       <button class="view" id="v-explore" aria-pressed="false">Explore</button>
+      <button class="view" id="v-posts" aria-pressed="false">Posts</button>
     </nav>
     <div class="filters" id="board-filters">
       <input id="q" type="search" placeholder="Filter your jobs: title, company…" aria-label="Search jobs">
@@ -43,6 +44,8 @@
   <main class="today" id="today" aria-label="Today"></main>
 
   <main class="board" id="board" aria-label="Job board" hidden></main>
+
+  <main class="today" id="posts" aria-label="Hiring posts you saved" hidden></main>
 
   <main class="explore" id="explore" aria-label="Explore listings" hidden>
     <aside class="ex-side" id="ex-side" aria-label="Filters">
