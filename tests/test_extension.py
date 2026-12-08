@@ -47,6 +47,9 @@ def test_no_logins_no_cookies_no_submit() -> None:
     assert "*://*.myworkdaysite.com/*" in hosts
     fill = (EXT / "fill.js").read_text()
     assert "LinkedIn Easy Apply" in fill and "Dice Easy Apply" in fill
+    # On LinkedIn it stops before filling anything unless you turned that on.
+    stop = fill.index("!data.linkedin_easy_apply")
+    assert stop < fill.index("fillForm(data, root, flow)") and "linkedin\\.com" in fill
     assert 'type: "explore"' in fill
     assert 'msg.type === "explore"' in (EXT / "background.js").read_text()
 

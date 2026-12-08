@@ -429,6 +429,21 @@ async function startApply(d) {
   if (done) setStatus(d.id, "applied");
 }
 
+// LinkedIn Easy Apply filling: off unless you turn it on (LinkedIn's rules, your account).
+function easyApplySwitch(options) {
+  const box = checkbox(Boolean(options && options.linkedin_easy_apply));
+  box.addEventListener("change", async () => {
+    const on = box.checked;
+    if (on && !confirm("LinkedIn's help center says it doesn't allow browser extensions that automate its site, and that it can restrict accounts that use them. Turn on filling LinkedIn Easy Apply anyway?")) { box.checked = false; return; }
+    if (await attempt(() => api("answers", { options: { linkedin_easy_apply: on } }))) toast(on ? "LinkedIn Easy Apply filling is on" : "LinkedIn Easy Apply filling is off");
+  });
+  return [
+    h("h3", { text: "LinkedIn Easy Apply" }),
+    h("label", { class: "toggle" }, box, " Also fill LinkedIn Easy Apply (off by default)"),
+    h("p", { class: "muted", text: "LinkedIn says it doesn't allow extensions that automate its site and can restrict accounts that use them, so the helper leaves Easy Apply to you. Better: apply on the company's own site (look the company up in Explore), where the helper fills everything and applications get more replies." }),
+  ];
+}
+
 async function showHelper() {
   const r = await attempt(() => api("answers"));
   if (!r) return;
@@ -445,7 +460,7 @@ async function showHelper() {
     h("div", { class: "row", style: "display:flex;justify-content:space-between" },
       h("h2", { text: "Apply helper" }),
       h("button", { class: "ghost close", onclick: () => $("dlg-helper").close(), text: "×" })),
-    h("p", { class: "muted", text: "A Chrome button that fills a job application for you: your contact details, the answers below and the tailored resume for that job. It never presses Submit and skips demographic questions; you check the form and submit. It works on Dice, Greenhouse, Lever, Ashby, Workday and most company forms, and in LinkedIn and Dice Easy Apply it fills each step as it appears (you click Next and Submit). It only fills jobs that meet your ATS rule." }),
+    h("p", { class: "muted", text: "A Chrome button that fills a job application for you: your contact details, the answers below and the tailored resume for that job. It never presses Submit and skips demographic questions; you check the form and submit. It works on Dice, Greenhouse, Lever, Ashby, Workday and most company forms, and in Dice Easy Apply it fills each step as it appears (you click Next and Submit). LinkedIn Easy Apply is off unless you turn it on below. It only fills jobs that meet your ATS rule." }),
     h("p", { class: "muted", text: "On a Dice, LinkedIn or Indeed search results page, the same button offers “Send this search to Explore”: the jobs listed there go into Explore without being scored, so your own saved searches feed it. It uses the browser you're already signed into; it never stores passwords or cookies and never signs in for you." }),
     h("h3", { text: "Set up once (Chrome, Edge, Brave or Arc)" }),
     h("ol", { class: "steps" },
@@ -462,6 +477,7 @@ async function showHelper() {
       return h("label", {}, h("span", { text: f.label }), input);
     })),
     h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save answers" })),
+    ...easyApplySwitch(r.options),
   );
   $("dlg-helper").showModal();
 }
@@ -714,6 +730,7 @@ SETTINGS_RENDER.answers = async () => {
       return h("label", {}, h("span", { text: f.label }), input);
     })),
     h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save answers" })),
+    ...easyApplySwitch(r.options),
   ];
 };
 

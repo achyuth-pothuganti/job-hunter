@@ -38,6 +38,12 @@ ANSWER_FIELDS: list[tuple[str, str, str]] = [
 ]
 ANSWER_KEYS = [k for k, _, _ in ANSWER_FIELDS]
 
+# Helper switches, off unless you turn them on. LinkedIn's help center says it does not allow
+# browser extensions that automate activity on its site and that accounts can be restricted
+# for it, so filling LinkedIn Easy Apply (inside your signed-in LinkedIn) is off by default.
+# The company's own application (Greenhouse, Lever, Workday...) is filled as usual.
+OPTIONS: dict[str, bool] = {"linkedin_easy_apply": False}
+
 
 def answers_path(root: Path) -> Path:
     return root / "answers.json"
@@ -51,14 +57,36 @@ def load_answers(root: Path) -> dict[str, str]:
     return {k: str(saved.get(k) or "") for k in ANSWER_KEYS}
 
 
-def save_answers(root: Path, values: dict[str, Any]) -> dict[str, str]:
-    answers = {k: " ".join(str(values.get(k) or "").split())[:200] for k in ANSWER_KEYS}
-    path = answers_path(root)
+def options_path(root: Path) -> Path:
+    return root / "helper.json"
+
+
+def load_options(root: Path) -> dict[str, bool]:
+    try:
+        saved = json.loads(options_path(root).read_text())
+    except (OSError, ValueError):
+        saved = {}
+    return {k: bool(saved.get(k, v)) if isinstance(saved, dict) else v for k, v in OPTIONS.items()}
+
+
+def save_options(root: Path, values: dict[str, Any]) -> dict[str, bool]:
+    options = load_options(root) | {k: bool(values[k]) for k in OPTIONS if k in values}
+    _write_private(options_path(root), options)
+    return options
+
+
+def _write_private(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(answers, f, indent=2)
+        json.dump(data, f, indent=2)
     tmp.replace(path)
+
+
+def save_answers(root: Path, values: dict[str, Any]) -> dict[str, str]:
+    answers = {k: " ".join(str(values.get(k) or "").split())[:200] for k in ANSWER_KEYS}
+    _write_private(answers_path(root), answers)
     return answers
 
 

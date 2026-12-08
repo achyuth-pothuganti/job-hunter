@@ -102,3 +102,18 @@ def test_answers_endpoints(board: Any) -> None:  # noqa: F811
     assert next(f["value"] for f in saved if f["key"] == "hourly_rate") == "80"
     c.post("/api/extension")
     assert revealed[-1].endswith("chrome-extension")
+
+
+def test_linkedin_easy_apply_is_off_until_you_turn_it_on(board: Any, home: Path) -> None:  # noqa: F811
+    _, c, _ = board
+    assert fill.load_options(home) == {"linkedin_easy_apply": False}
+    assert c.get("/api/answers")["options"]["linkedin_easy_apply"] is False
+    got = c.post("/api/fill", {"url": "https://www.linkedin.com/jobs/view/123"})
+    assert got["linkedin_easy_apply"] is False
+    c.post("/api/answers", {"answers": {"hourly_rate": "80"}})
+    st = c.post("/api/answers", {"options": {"linkedin_easy_apply": True, "other": True}})
+    assert st["options"] == {"linkedin_easy_apply": True}
+    rate = next(f["value"] for f in st["fields"] if f["key"] == "hourly_rate")
+    assert rate == "80"  # changing a switch keeps your answers
+    assert (home / "helper.json").stat().st_mode & 0o777 == 0o600
+    assert c.post("/api/fill", {"url": "https://x.io/a"})["linkedin_easy_apply"] is True

@@ -360,9 +360,15 @@ and *Forget* deletes it.
 The Apply helper extension works with the sites you're already signed into. It never stores
 site passwords or cookies and never signs in for you.
 
-- **Easy Apply** (LinkedIn and Dice): click Easy Apply, then the Job Hunter button. It fills
-  the step on screen (contact details, your answers, the tailored resume) and fills each
-  next step as it appears. You click Next, Review and Submit; it never does.
+- **Dice Easy Apply**: click Easy Apply, then the Job Hunter button. It fills the step on
+  screen (contact details, your answers, the tailored resume) and fills each next step as it
+  appears. You click Next, Review and Submit; it never does.
+- **LinkedIn Easy Apply is off by default.** LinkedIn's help center says it doesn't allow
+  browser extensions that automate its site and that it can restrict accounts that use
+  them. On LinkedIn the button says so and fills nothing. Apply on the company's own site
+  instead (look the company up in Explore): the helper fills those, and they get more
+  replies. To fill Easy Apply anyway, tick *Also fill LinkedIn Easy Apply* in Settings →
+  Answers (saved in `~/JobHunt/helper.json`).
 - **Send this search to Explore**: on a Dice, LinkedIn or Indeed results page (one of your
   saved searches), click the Job Hunter button. The jobs listed there go into Explore
   (source *Your saved searches*) without AI; ones your title/company rules exclude are

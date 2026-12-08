@@ -1,8 +1,9 @@
 // Job Hunter: fills the application form on this page (and only when you click the button).
 // It fills contact details, your saved answers and the tailored resume, highlights what it
 // filled, and never presses Next or Submit. Demographic (EEO) questions are always left to you.
-// In LinkedIn and Dice Easy Apply, and in Workday applications (workday.js), it fills each
-// step as it appears; you click Next/Submit.
+// In Dice Easy Apply and Workday applications (workday.js) it fills each step as it appears;
+// you click Next/Submit. LinkedIn Easy Apply is filled only if you turned that on in the
+// board's Settings: LinkedIn doesn't allow extensions that automate its site.
 // On a Dice, LinkedIn or Indeed results page it offers to send that search to Explore.
 // It never reads or stores passwords or cookies and never signs in for you.
 (() => {
@@ -218,6 +219,15 @@
       return;
     }
     const data = reply.data;
+    if (/(^|\.)linkedin\.com$/.test(host) && !data.linkedin_easy_apply) {
+      // Off by default: LinkedIn restricts accounts for extensions that automate its site.
+      if (!isTop) return;
+      const p = panel();
+      add(p, el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
+        el("b", { className: "t", textContent: "Job Hunter" }),
+        el("div", { className: "m warn", textContent: "Not filled: LinkedIn doesn't allow extensions that fill its forms, and it can restrict your account. Apply on the company's own site instead (look the company up in Explore): Job Hunter fills those, and they get more replies. You can turn LinkedIn Easy Apply filling on in the board's Settings → Answers." }));
+      return;
+    }
     if (fieldCount < 2 && !(flow === "Workday" && isTop)) {
       // No form in this frame. The top page says so, unless a form inside a frame answers.
       if (!isTop) return;

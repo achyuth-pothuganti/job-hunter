@@ -566,6 +566,7 @@ class Board:
         if job is None and self.last_apply_id is not None:
             job = self.app.store.get(self.last_apply_id)
         base: dict[str, Any] = {"jobs": ready, "board": self.origin}
+        base |= fill.load_options(self.cfg.root)
         if job is None:
             return base | {"needs_pick": True}
         base["job"] = {"id": job.id, "label": f"#{job.id} {job.company or ''}: {job.title}"}
@@ -590,11 +591,15 @@ class Board:
             "fields": [
                 {"key": k, "label": label, "hint": hint, "value": values[k]}
                 for k, label, hint in fill.ANSWER_FIELDS
-            ]
+            ],
+            "options": fill.load_options(self.cfg.root),
         }
 
     def save_answers(self, body: dict[str, Any]) -> dict[str, Any]:
-        fill.save_answers(self.cfg.root, body.get("answers") or {})
+        if isinstance(body.get("answers"), dict):
+            fill.save_answers(self.cfg.root, body["answers"])
+        if isinstance(body.get("options"), dict):
+            fill.save_options(self.cfg.root, body["options"])
         return self.answers()
 
     def show_extension(self) -> dict[str, Any]:
