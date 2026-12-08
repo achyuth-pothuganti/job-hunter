@@ -38,6 +38,7 @@ from jobhunt import (
     fill,
     h1b,
     mail,
+    opt,
     outreach,
     posts,
     resume,
@@ -345,6 +346,27 @@ class Board:
                     return self.posts_state()
                 case "POST", ["posts", post_id, "add"]:
                     return self.post_add(self._post_id(post_id))
+                case "GET", ["opt"]:
+                    return opt.clock(opt.load(self.cfg.root))
+                case "POST", ["opt"]:
+                    return self._opt(lambda: opt.update(self.cfg.root, body))
+                case "POST", ["opt", "jobs"]:
+                    return self._opt(
+                        lambda: opt.add_job(
+                            self.cfg.root, str(body.get("employer") or ""),
+                            str(body.get("start") or ""), str(body.get("end") or ""),
+                        )
+                    )  # fmt: skip
+                case "POST", ["opt", "jobs", index]:
+                    if not index.isdigit():
+                        raise HttpError(HTTPStatus.NOT_FOUND, "No such job.")
+                    return self._opt(lambda: opt.change_job(self.cfg.root, int(index), body))
+                case "POST", ["opt", "everify"]:
+                    company = str(body.get("company") or "")
+                    self._opt(lambda: opt.set_everify(
+                        self.cfg.root, company, str(body.get("answer") or "")
+                    ))  # fmt: skip
+                    return {"everify": opt.everify_for(opt.load(self.cfg.root), company)}
                 case "GET", ["h1b"]:
                     return self.h1b_state()
                 case "POST", ["h1b", "import"]:
@@ -697,11 +719,15 @@ class Board:
         sent them."""
         people = self.contacts.at([job.company or ""]).get(job.company or "", [])
         h1b_ready = self.h1b.has_data()
+        opt_data = opt.load(self.cfg.root)
         return detail(job, self.app) | {
             "h1b": self.h1b.summary(job.company or "", job.title, h1b.state_of(job.location or ""))
             if h1b_ready
             else None,
             "h1b_ready": h1b_ready,
+            "stem_opt": bool(opt_data["start"]) and opt_data["stem"],
+            "everify": opt.everify_for(opt_data, job.company or ""),
+            "everify_page": opt.SOURCES["everify"],
             "people": people,
             "outreach": self.contacts.outreach(job_id=job.id, company=job.company or ""),
             "my_name": self._my_name(),
@@ -801,6 +827,17 @@ class Board:
             then=lambda job: self.posts.mark(post_id, "added", job.id),
         )
 
+    # --- the OPT clock (opt.py) -----------------------------------------------------------
+
+    def _opt(self, change: Callable[[], Any]) -> dict[str, Any]:
+        try:
+            change()
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        except KeyError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, "No such job.") from exc
+        return opt.clock(opt.load(self.cfg.root))
+
     # --- H-1B records (h1b.py): files you download, imported here -------------------------
 
     def h1b_state(self) -> dict[str, Any]:
@@ -835,6 +872,8 @@ class Board:
 
     def with_contacts(self, state: dict[str, Any]) -> dict[str, Any]:
         """Today's jobs, each with the people you know at its company."""
+        clock = opt.clock(opt.load(self.cfg.root))
+        state["opt"] = clock if clock["on"] else None
         me = self._my_name()
         state["people_due"] = [
             e | {"draft": outreach.nudge(e, me)} for e in self.contacts.nudges_due()

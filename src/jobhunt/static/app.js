@@ -265,6 +265,24 @@ async function select(id) {
   renderBoard();
 }
 
+// E-Verify, for STEM OPT: you check E-Verify's own search; Job Hunter keeps your answer.
+function everifySection(d) {
+  if (!d.stem_opt || !d.company) return null;
+  const answer = async (a) => {
+    const r = await attempt(() => api("opt/everify", { company: d.company, answer: a }));
+    if (r) select(d.id);
+  };
+  const check = () => { copyText(d.company, `Copied “${d.company}”: paste it into E-Verify's employer search`); window.open(d.everify_page, "_blank", "noopener"); };
+  const e = d.everify;
+  return section("E-Verify (needed for STEM OPT)",
+    h("p", { class: "muted", text: e ? `You checked on ${shortDay(e.day)}: ${e.answer === "enrolled" ? "enrolled" : "not found"} in E-Verify.` : "STEM OPT needs an employer enrolled in E-Verify. Check its public employer search (names can differ: try the legal name from the H-1B record)." }),
+    h("div", { class: "t-btns" },
+      h("button", { class: "secondary small", onclick: check, text: "Check E-Verify ↗" }),
+      h("button", { class: "ghost small", onclick: () => answer("enrolled"), text: "It's enrolled" }),
+      h("button", { class: "ghost small", onclick: () => answer("not found"), text: "Not found" }),
+      e && h("button", { class: "ghost small", onclick: () => answer(""), text: "Forget" })));
+}
+
 // --- H-1B record: the government's own files, imported on this Mac (h1b.py) -------------
 function h1bSection(d) {
   if (!d.h1b_ready) return null; // nothing imported: Settings, Connections explains how
@@ -566,7 +584,7 @@ function renderDrawer(d) {
   );
 
   const people = peopleSection(d);
-  const visa = h1bSection(d);
+  const visa = [h1bSection(d), everifySection(d)];
   $("drawer").replaceChildren(head, h("div", { class: "d-body" }, scores, keywords, visa, people, checks, contact, notes, texts));
   $("drawer").hidden = false;
   $("scrim").hidden = false;
@@ -693,7 +711,7 @@ async function showResume() {
 
 // --- Settings: tabs ------------------------------------------------------------------
 const settingsUi = { tab: "search" };
-const SETTINGS_TABS = [["search", "Search"], ["rules", "Apply rules"], ["morning", "Morning run"], ["connections", "Connections"], ["answers", "Answers"]];
+const SETTINGS_TABS = [["search", "Search"], ["rules", "Apply rules"], ["morning", "Morning run"], ["connections", "Connections"], ["answers", "Answers"], ["opt", "OPT"]];
 const SETTINGS_RENDER = {};
 
 function statusDot(on, yes, no) {
@@ -897,6 +915,42 @@ async function alertsSection() {
       h("button", { class: "primary", onclick: () => set(true), text: a.on ? "Save hours" : "Turn on alerts" })),
   ];
 }
+
+// --- OPT: your dates and jobs, for the unemployment clock on Today (opt.py) ---------------
+SETTINGS_RENDER.opt = async () => {
+  const c = await attempt(() => api("opt"));
+  if (!c) return null;
+  const start = h("input", { type: "date", value: c.start || "" });
+  const end = h("input", { type: "date", value: c.end || "" });
+  const stem = checkbox(Boolean(c.stem));
+  const save = async () => { if (await attempt(() => api("opt", { start: start.value, end: end.value, stem: stem.checked }))) { toast(start.value ? "Saved: the clock is on Today" : "OPT clock off"); showSettings("opt"); } };
+  const employer = h("input", { type: "text", placeholder: "Employer", "aria-label": "Employer" });
+  const jStart = h("input", { type: "date", "aria-label": "Started" });
+  const jEnd = h("input", { type: "date", "aria-label": "Ended (empty: still there)" });
+  const addJob = async () => { if (await attempt(() => api("opt/jobs", { employer: employer.value, start: jStart.value, end: jEnd.value }))) showSettings("opt"); };
+  const change = async (i, body) => { if (await attempt(() => api(`opt/jobs/${i}`, body))) showSettings("opt"); };
+  const jobs = (c.jobs || []).map((j, i) => {
+    const endBox = h("input", { type: "date", value: j.end || "", "aria-label": `End of ${j.employer}` });
+    return h("div", { class: "person" },
+      h("span", {}, h("b", { text: j.employer }), h("span", { class: "muted", text: ` · from ${j.start}${j.end ? ` to ${j.end}` : " (still there)"}` })),
+      h("span", { class: "t-btns" }, endBox,
+        h("button", { class: "ghost small", onclick: () => change(i, { end: endBox.value }), text: "Save end" }),
+        h("button", { class: "ghost small", onclick: () => change(i, { remove: true }), text: "Remove" })));
+  });
+  return [
+    h("p", { class: "muted", text: "For F-1 students on post-completion OPT or the STEM extension: Today counts the days you've been without work against the limit (90 days, or 150 in total with STEM OPT) and reminds you to report a new job, or the end of one, within 10 days. It counts by the published rules; your school's DSO has the final word on your case. Kept only on this Mac (~/JobHunt/opt.json)." }),
+    h("div", { class: "answers" },
+      h("label", {}, h("span", { text: "OPT start (your EAD's start date)" }), start),
+      h("label", {}, h("span", { text: "OPT end (EAD end date)" }), end)),
+    h("label", { class: "toggle" }, stem, " I'm on the STEM OPT extension (150 days in total; employers must use E-Verify)"),
+    h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: save, text: "Save" })),
+    h("h3", { text: "Jobs on OPT" }),
+    h("p", { class: "muted", text: "A day counts as employed only for work of at least 20 hours a week related to your degree. Add each job with its dates; leave the end empty while you're there." }),
+    ...jobs,
+    h("div", { class: "person" }, employer, jStart, jEnd, h("button", { class: "secondary small", onclick: addJob, text: "Add job" })),
+    h("p", { class: "muted" }, "Rules: ", h("a", { href: c.sources ? c.sources.opt : "https://studyinthestates.dhs.gov/", target: "_blank", rel: "noopener noreferrer", text: "Study in the States (OPT)" }), ", ", h("a", { href: c.sources ? c.sources.stem : "https://www.uscis.gov/", target: "_blank", rel: "noopener noreferrer", text: "USCIS (STEM OPT)" }), "."),
+  ];
+};
 
 SETTINGS_RENDER.answers = async () => {
   const r = await attempt(() => api("answers"));
@@ -1271,6 +1325,7 @@ function renderToday() {
   const nothing = !d.counts.follow_up && !d.counts.ready && !d.counts.almost && !d.counts.tailor;
   put($("today"),
     h("div", { class: "t-top" }, morning, stats),
+    optCard(d.opt),
     suggestions.length > 0 && tSection("Suggested updates", "from your email: nothing changes until you accept", suggestions.length, suggestions.length, suggestions, ""),
     tSection("Follow up", "no answer 5 working days after you applied", d.counts.follow_up, d.follow_up.length, follow, "No follow-ups due."),
     peopleDue.length > 0 && tSection("Nudge once", `no reply a week after you messaged them; one nudge, then let it go`, peopleDue.length, peopleDue.length, peopleDue, ""),
@@ -1286,6 +1341,26 @@ function renderToday() {
     working,
     nothing && !e.new && h("p", { class: "muted", text: "All clear. Run the morning run or add jobs from Explore." }),
   );
+}
+
+// The OPT clock on Today: days without work used against the limit, and reports due.
+function optCard(c) {
+  if (!c) return null;
+  const mark = async (r) => { if (await attempt(() => api(`opt/jobs/${r.job}`, { [r.mark]: true }))) loadToday(); };
+  const headline = !c.started ? `OPT starts ${shortDay(c.start)}: the clock begins then.`
+    : c.over ? `Your OPT ended ${shortDay(c.end)}.`
+      : `${c.used} of ${c.limit} unemployment days used · ${c.left} left`;
+  const sub = !c.started || c.over ? "" : c.working_now ? "You're working: the clock is paused."
+    : c.runs_out ? `Without work, you'd reach ${c.limit} days on ${shortDay(c.runs_out)}. Talk to your DSO well before then.` : `You've reached the ${c.limit}-day limit: talk to your DSO now.`;
+  return h("section", { class: `t-sec opt ${c.started && !c.over ? c.level : ""}` },
+    h("div", { class: "t-head" }, h("h2", { text: c.stem ? "STEM OPT clock" : "OPT clock" }),
+      h("button", { class: "ghost small", onclick: () => showSettings("opt"), text: "Dates and jobs…" })),
+    h("div", {}, h("b", { text: headline }), sub && h("div", { class: "muted", text: sub })),
+    c.started && !c.over && h("div", { class: "meter" }, h("div", { style: `width:${Math.min(100, Math.round((100 * c.used) / c.limit))}%` })),
+    ...(c.reports || []).map((r) => h("div", { class: "t-row" },
+      h("div", { class: "t-main" }, h("b", { text: `Report that you ${r.what} at ${r.employer}` }),
+        h("div", { class: `sub${r.late ? " warn" : ""}`, text: r.late ? `It was due ${shortDay(r.by)} (10 days after ${shortDay(r.day)}): report it now` : `By ${shortDay(r.by)}: through your school's DSO or the SEVP Portal` })),
+      h("div", { class: "t-btns" }, h("button", { class: "ghost small", onclick: () => mark(r), text: "I reported it" })))));
 }
 
 async function scheduleDialog() {

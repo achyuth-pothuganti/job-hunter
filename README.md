@@ -382,6 +382,23 @@ SERVICES, AMAZON WEB SERVICES; never META SOFT for Meta). The panel lists the na
 matched. It's research help, not a verdict: an LCA isn't an approval, counts include
 renewals and transfers, and none of it says whether a team sponsors new graduates.
 
+### OPT clock (F-1 students)
+
+In Settings → OPT, enter your EAD's start and end dates, tick **STEM OPT extension** if you
+are on it, and add each job with its dates. Today then shows the clock: days without work
+used against the limit (90 on post-completion OPT, 150 in total with the STEM extension),
+the day you'd reach it if you stay without work, and a reminder to report a new job, or the
+end of one, within 10 days (*I reported it* clears it). A day counts as employed only for
+work of at least 20 hours a week related to your degree. It counts by the published rules
+([Study in the States](https://studyinthestates.dhs.gov/sevis-help-hub/student-records/fm-student-employment/f-1-optional-practical-training-opt),
+[USCIS](https://www.uscis.gov/working-in-the-united-states/students-and-exchange-visitors/optional-practical-training-extension-for-stem-students-stem-opt));
+your school's DSO has the final word.
+
+With STEM OPT on, each job's details get **E-Verify** (STEM OPT employers must be enrolled):
+**Check E-Verify** copies the company name and opens E-Verify's public employer search;
+record what you found (*It's enrolled* / *Not found*). Job Hunter never looks employers up
+itself. Kept in `~/JobHunt/opt.json`, readable only by you.
+
 ### Gmail (read-only job sync)
 
 Settings → *Connections* → Gmail: your address and a Google **app password**
@@ -490,6 +507,7 @@ site passwords or cookies and never signs in for you.
 | `alerts.json` | Your saved searches for alerts and the alerts schedule |
 | `contacts.db` | Your LinkedIn connections, if you imported them (name, profile link, company, position), and the log of messages you sent |
 | `posts.db` | Hiring posts you saved (the post's text, author, headline, links) |
+| `opt.json` | Your OPT dates, jobs on OPT and E-Verify answers (Settings → OPT) |
 | `h1b.db` | The DOL LCA and USCIS H-1B files you imported (public government data) |
 
 ## How it stays honest
