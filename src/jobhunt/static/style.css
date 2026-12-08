@@ -369,3 +369,10 @@ p.warn { color: var(--warn); font-size: 13px; }
 .widen-titles li { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; align-items: center; }
 .widen-title { font-size: 13px; }
 .small-print { font-size: 11px; margin-top: 12px; }
+
+/* The week's plan */
+.t-sec.week .t-head .muted { margin-right: auto; }
+.week-days { display: flex; gap: 6px; flex-wrap: wrap; }
+.week-days .chip { border: 0; cursor: pointer; font-size: 12px; padding: 4px 10px; }
+.week-meter { margin: 6px 0; }
+.week-form .form-grid { margin-bottom: 8px; }

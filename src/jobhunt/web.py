@@ -46,6 +46,7 @@ from jobhunt import (
     signals,
     today,
     tracking,
+    weekplan,
     widen,
 )
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
@@ -368,6 +369,10 @@ class Board:
                         self.cfg.root, company, str(body.get("answer") or "")
                     ))  # fmt: skip
                     return {"everify": opt.everify_for(opt.load(self.cfg.root), company)}
+                case "POST", ["week"]:
+                    return self._week(lambda: weekplan.save_week(self.cfg.root, body))
+                case "POST", ["week", "skip"]:
+                    return self._week(lambda: weekplan.skip_week(self.cfg.root))
                 case "GET", ["widen"]:
                     return self.widen_state()
                 case "POST", ["widen", "download"]:
@@ -876,6 +881,19 @@ class Board:
 
         return self._start("Import H-1B records", work)
 
+    # --- The week's plan (weekplan.py) ------------------------------------------------
+
+    def week_card(self) -> dict[str, Any]:
+        sent = [e["sent"] for e in self.contacts.outreach()]
+        return weekplan.card(weekplan.load(self.cfg.root), self.app.store.list(), sent)
+
+    def _week(self, change: Callable[[], Any]) -> dict[str, Any]:
+        try:
+            change()
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        return self.week_card()
+
     # --- Widen my search (widen.py): related titles from O*NET, counted in Explore -------
 
     def widen_state(self) -> dict[str, Any]:
@@ -928,6 +946,7 @@ class Board:
         """Today's jobs, each with the people you know at its company."""
         clock = opt.clock(opt.load(self.cfg.root))
         state["opt"] = clock if clock["on"] else None
+        state["week"] = self.week_card()
         me = self._my_name()
         state["people_due"] = [
             e | {"draft": outreach.nudge(e, me)} for e in self.contacts.nudges_due()

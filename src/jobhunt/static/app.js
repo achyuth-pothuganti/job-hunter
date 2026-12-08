@@ -1417,6 +1417,7 @@ function renderToday() {
   put($("today"),
     h("div", { class: "t-top" }, morning, stats),
     optCard(d.opt),
+    weekCard(d.week),
     suggestions.length > 0 && tSection("Suggested updates", "from your email: nothing changes until you accept", suggestions.length, suggestions.length, suggestions, ""),
     tSection("Follow up", "no answer 5 working days after you applied", d.counts.follow_up, d.follow_up.length, follow, "No follow-ups due."),
     peopleDue.length > 0 && tSection("Nudge once", `no reply a week after you messaged them; one nudge, then let it go`, peopleDue.length, peopleDue.length, peopleDue, ""),
@@ -1432,6 +1433,93 @@ function renderToday() {
     working,
     nothing && !e.new && h("p", { class: "muted", text: "All clear. Run the morning run or add jobs from Explore." }),
   );
+}
+
+// The week's plan on Today: written once a week, then plan against actual.
+const DAY_NAMES = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+const weekUi = { editing: false };
+
+function weekForm(w) {
+  const start = w.plan || w.last_plan || { applications: "", messages: "", days: [], time: "", first: "" };
+  const apps = h("input", { type: "number", min: 0, max: 100, value: start.applications, placeholder: "10" });
+  const msgs = h("input", { type: "number", min: 0, max: 50, value: start.messages, placeholder: "3" });
+  const days = new Set(start.days);
+  const dayBtns = Object.entries(DAY_NAMES).map(([k, label]) => {
+    const b = h("button", { type: "button", class: days.has(k) ? "chip on" : "chip", "aria-pressed": String(days.has(k)), text: label });
+    b.onclick = () => { days.has(k) ? days.delete(k) : days.add(k); b.className = days.has(k) ? "chip on" : "chip"; b.setAttribute("aria-pressed", String(days.has(k))); };
+    return b;
+  });
+  const time = h("input", { type: "text", value: start.time, placeholder: "9\u201311 am", maxlength: 40 });
+  const first = h("input", { type: "text", value: start.first, placeholder: "Tailor and send the 3 jobs in Apply now", maxlength: 200 });
+  const save = async () => {
+    const r = await attempt(() => api("week", { applications: apps.value, messages: msgs.value, days: [...days], time: time.value, first: first.value }));
+    if (r) { weekUi.editing = false; toast("Planned. Today shows how the week goes."); loadToday(); }
+  };
+  const skip = async () => { if (await attempt(() => api("week/skip", {}))) { weekUi.editing = false; loadToday(); } };
+  return h("div", { class: "week-form" },
+    h("div", { class: "form-grid" },
+      h("label", {}, "Applications to send", apps),
+      h("label", {}, "People to message", msgs)),
+    h("div", { class: "set-field" }, h("span", { text: "Days you'll search" }), h("div", { class: "week-days" }, dayBtns)),
+    h("div", { class: "form-grid" },
+      h("label", {}, "At what time", time),
+      h("label", {}, "First thing you'll do", first)),
+    h("div", { class: "dlg-actions" },
+      w.ask ? h("button", { class: "ghost", onclick: skip, text: "Not this week" })
+        : h("button", { class: "ghost", onclick: () => { weekUi.editing = false; renderToday(); }, text: "Cancel" }),
+      h("button", { class: "primary", onclick: save, text: "Save plan" })));
+}
+
+function weekMeter(label, got, goal, pace) {
+  if (!goal) return null;
+  const pct = (n) => Math.min(100, Math.round((100 * n) / goal));
+  const note = got >= goal ? "done" : got >= pace ? "on pace" : `${pace - got} behind your pace`;
+  return h("div", { class: "week-meter" },
+    h("div", {}, h("b", { text: `${got} of ${goal}` }), ` ${label} \u00b7 `, h("span", { class: "muted", text: note })),
+    h("div", { class: "meter" }, h("div", { style: `width:${pct(got)}%` }),
+      pace > 0 && pace < goal && h("div", { class: "mark", title: "Where you'd be if you spread the plan over your days", style: `left:${pct(pace)}%` })));
+}
+
+function weekCard(w) {
+  if (!w) return null;
+  const head = (sub, ...btns) => h("div", { class: "t-head" }, h("h2", { text: "This week's plan" }),
+    sub && h("span", { class: "muted", text: sub }), ...btns);
+  const why = h("p", { class: "muted small-print" }, "In a ",
+    h("a", { href: w.evidence, target: "_blank", rel: "noopener noreferrer", text: "randomized trial" }),
+    ", job seekers who wrote down when they'd search and how many applications they'd send applied about 15% more and got more offers. Counts come from your board (the day you mark a job applied) and the messages you log.");
+  const last = w.past[0];
+  const lastLine = last && h("p", { class: "muted", text: `Week of ${shortDay(last.week)}: ${last.actual.applications} of ${last.plan.applications} applications, ${last.actual.messages} of ${last.plan.messages} messages${last.actual.interviews ? `, ${last.actual.interviews} interview${last.actual.interviews === 1 ? "" : "s"}` : ""}.` });
+  if (w.skipped && !weekUi.editing) {
+    return h("section", { class: "t-sec week" },
+      head("no plan this week", h("button", { class: "ghost small", onclick: () => { weekUi.editing = true; renderToday(); }, text: "Plan it anyway" })));
+  }
+  if (w.ask || weekUi.editing) {
+    return h("section", { class: "t-sec week" },
+      head(w.ask ? "a few lines, once a week: when you'll search and how much" : "change it"),
+      lastLine, weekForm(w), why);
+  }
+  const p = w.plan;
+  const a = w.actual;
+  const when = `${p.days.map((d) => DAY_NAMES[d]).join(", ")}${p.time ? `, ${p.time}` : ""}`;
+  const history = w.past.length > 1 && h("details", {},
+    h("summary", { class: "muted", text: "Plan against actual, past weeks" }),
+    h("table", { class: "t-table" },
+      h("thead", {}, h("tr", {}, ["Week of", "Applications", "Messages", "Interviews"].map((c) => h("th", { text: c })))),
+      h("tbody", {}, w.past.map((r) => h("tr", {},
+        h("td", { text: shortDay(r.week) }),
+        h("td", { text: `${r.actual.applications} of ${r.plan.applications}` }),
+        h("td", { text: `${r.actual.messages} of ${r.plan.messages}` }),
+        h("td", { text: r.actual.interviews })))),
+    h("p", { class: "muted small-print", text: "A few weeks of numbers say little: use them to adjust your plan, not to judge yourself." })));
+  return h("section", { class: "t-sec week" },
+    head(w.search_today ? `today is a search day: ${p.time || "as planned"}` : `next: ${when}`,
+      h("button", { class: "ghost small", onclick: () => { weekUi.editing = true; renderToday(); }, text: "Change" })),
+    weekMeter("applications", a.applications, p.applications, w.pace.applications),
+    weekMeter("people messaged", a.messages, p.messages, w.pace.messages),
+    a.interviews > 0 && h("div", { text: `${a.interviews} interview${a.interviews === 1 ? "" : "s"} this week` }),
+    h("div", { class: "muted", text: `Search days: ${when}` }),
+    p.first && h("div", {}, h("span", { class: "muted", text: "First: " }), p.first),
+    history);
 }
 
 // The OPT clock on Today: days without work used against the limit, and reports due.

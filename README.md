@@ -43,6 +43,17 @@ It opens on **Today**, then **My board** and **Explore**.
 4. **Good fits, not tailored yet**, and **New in Explore** since yesterday.
 5. **What's working**: applications, answers, answer rate and interviews per source.
 
+**This week's plan**: once a week, Today asks for a few lines: how many applications and
+messages you'll send, which days and at what time you'll search, and the first thing you'll
+do (it starts from last week's plan; *Not this week* stops asking until Monday). Then the card
+shows plan against actual: applications (the day you mark a job applied), people messaged
+(the messages you log) and interviews, with a mark for where you'd be if you spread the
+plan over your days, and past weeks' plans against what happened. Why: in a [randomized
+trial](https://www.aeaweb.org/articles?id=10.1257/app.20170566) (Abel et al., 2019, young
+job seekers in South Africa), writing down when to search and how many applications to
+send raised applications by about 15% and led to more offers. Kept in
+`~/JobHunt/plan.json`, readable only by you.
+
 **Morning run**: *Run it now*, or *Turn on…* to have your Mac do it every weekday at a
 time you pick (from the terminal: `jobhunt schedule on --at 07:30`). It refreshes Explore,
 runs your saved searches, scores and tailors the best new jobs (about the same Claude usage
@@ -523,6 +534,7 @@ site passwords or cookies and never signs in for you.
 | `posts.db` | Hiring posts you saved (the post's text, author, headline, links) |
 | `opt.json` | Your OPT dates, jobs on OPT and E-Verify answers (Settings → OPT) |
 | `h1b.db` | The DOL LCA and USCIS H-1B files you imported (public government data) |
+| `plan.json` | Your weekly plans (Today, This week's plan) |
 | `onet/` | O*NET's occupation files for Widen my search (public data, downloaded once) |
 
 ## How it stays honest
