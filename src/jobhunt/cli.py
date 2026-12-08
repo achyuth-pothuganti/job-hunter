@@ -385,7 +385,7 @@ def cmd_companies(args: argparse.Namespace) -> None:
             report = crawl.SeedReport()
             print(f"Checking the queued company job boards ({store.pending_seeds_count():,})...")
             crawl.verify_queue(
-                store, discover.polite(crawl.fetch_api), report,
+                store, lambda: discover.polite(crawl.fetch_api), report,
                 limit=None if args.all else args.check, say=print,
             )  # fmt: skip
             print(report.text())

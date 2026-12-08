@@ -55,6 +55,7 @@ PORTAL_NAMES = {
 
 PER_HOST = {"workable.com": 1}  # Workable answers 429 quickly; the others take a few at once
 DEFAULT_PER_HOST = 4
+MIN_GAP = {"workable.com": 1.0}  # seconds between two requests to the same system
 RETRY_PAUSE = 3.0  # seconds before asking again after a 429, 5xx or timeout (then 3x longer)
 RETRIES = 2
 
@@ -75,6 +76,7 @@ def polite(fetch: Fetch) -> Fetch:
     one for the next)."""
     gates: dict[str, threading.Semaphore] = {}
     resting: set[str] = set()
+    last: dict[str, float] = {}
     lock = threading.Lock()
 
     def site(url: str) -> str:
@@ -91,6 +93,12 @@ def polite(fetch: Fetch) -> Fetch:
             for attempt in range(1, RETRIES + 2):
                 if key in resting:
                     raise PostingError(f"{key} asked us to slow down (HTTP 429)")
+                gap = MIN_GAP.get(key, 0.0)
+                if gap:  # one request at a time for these (PER_HOST), so no race here
+                    wait = last.get(key, 0.0) + gap - time.monotonic()
+                    if wait > 0:
+                        time.sleep(wait)
+                    last[key] = time.monotonic()
                 try:
                     return fetch(url, **kw)
                 except PostingError as exc:

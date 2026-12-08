@@ -413,25 +413,49 @@ def verify(
     report.waiting = store.pending_seeds_count()
 
 
+COOL_DOWN = 60.0  # seconds to wait when most of a batch was refused ("too many requests")
+COOL_DOWNS = 5  # in a row, then the rest is left queued for later
+
+
 def verify_queue(
     store: Any,
-    fetch: Fetch,
+    make_fetch: Callable[[], Fetch],
     report: SeedReport,
     *,
     batch: int = 200,
     limit: int | None = None,
     say: Say = lambda _m: None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Check the whole queue (or `limit` ids), `batch` at a time, saying how it goes. Each
-    id is marked as it is checked, so stopping and running it again carries on."""
+    id is marked as it is checked, so stopping and running it again carries on. Every batch
+    gets a fresh polite fetcher (make_fetch). When most of a batch didn't answer clearly
+    (a site said "too many requests"), it waits COOL_DOWN seconds and tries those again;
+    after COOL_DOWNS such batches in a row it stops, and the rest stays queued."""
     skip: set[tuple[str, str]] = set()
     report.via = "queue"
+    cools = 0
     while limit is None or report.checked + report.unsure < limit:
         room = batch if limit is None else min(batch, limit - report.checked - report.unsure)
-        before = report.checked + report.unsure
-        verify(store, fetch, report, limit=room, skip=skip)
-        if report.checked + report.unsure == before:
+        before, unsure_before, skipped = report.checked, report.unsure, set(skip)
+        verify(store, make_fetch(), report, limit=room, skip=skip)
+        tried = report.checked - before + report.unsure - unsure_before
+        if not tried:
             break  # nothing left to try
+        refused = report.unsure - unsure_before
+        if refused * 2 > tried:
+            cools += 1
+            report.unsure = unsure_before  # not counted: they are tried again
+            skip = skipped
+            if cools > COOL_DOWNS:
+                say(f"Sites keep saying \u201ctoo many requests\u201d: stopping; "
+                    f"{report.waiting:,} stay queued for later.")  # fmt: skip
+                break
+            say(f"Most of the last batch was refused; waiting {COOL_DOWN:.0f} s "
+                f"({cools} of {COOL_DOWNS})...")  # fmt: skip
+            sleep(COOL_DOWN)
+            continue
+        cools = 0
         say(
             f"{report.checked:,} checked, {sum(report.found.values()):,} companies added, "
             f"{report.unsure:,} didn't answer clearly (kept for later), "

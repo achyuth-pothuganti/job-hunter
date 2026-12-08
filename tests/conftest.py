@@ -182,6 +182,7 @@ def no_pauses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(search, "LINKEDIN_PAUSE", (0.0, 0.0))
     monkeypatch.setattr(sources, "WORKDAY_PAUSE", 0.0)
     monkeypatch.setattr(discover, "RETRY_PAUSE", 0.0)
+    monkeypatch.setattr(discover, "MIN_GAP", {})
 
 
 @pytest.fixture(autouse=True)

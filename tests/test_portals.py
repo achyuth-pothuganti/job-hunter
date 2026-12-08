@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -573,7 +575,7 @@ def test_verify_the_whole_queue(tmp_path: Path) -> None:
 
     lines: list[str] = []
     report = crawl.SeedReport()
-    crawl.verify_queue(store, fetch, report, batch=3, say=lines.append)
+    crawl.verify_queue(store, lambda: fetch, report, batch=3, say=lines.append)
     assert report.checked == 6 and report.unsure == 1 and report.found["ashby"] == 2
     assert {c["slug"] for c in store.companies()} == {"co1", "co4"}
     assert sum("/co5" in u for u in calls) == 1  # asked once in the run, not over and over
@@ -581,6 +583,48 @@ def test_verify_the_whole_queue(tmp_path: Path) -> None:
     assert len(lines) == 3 and "2 companies added" in lines[-1]
     assert report.text().startswith("The queue; checked 6, added 2")
     limited = crawl.SeedReport()
-    crawl.verify_queue(store, fetch, limited, limit=0)
+    crawl.verify_queue(store, lambda: fetch, limited, limit=0)
     assert limited.checked == 0
     store.close()
+
+
+def test_queue_waits_when_a_site_says_slow_down(tmp_path: Path) -> None:
+    store = explore.ListingStore(tmp_path / "explore.db")
+    store.queue_seeds([("ashby", f"co{n}") for n in range(4)])
+    refusals = {"left": 8}  # the site refuses two whole batches of four
+
+    def fetch(url: str, **_: Any) -> str:
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise PostingError("the page answered HTTP 429")
+        return json.dumps({"jobs": [{"title": "Engineer", "descriptionPlain": "x"}]})
+
+    waits: list[float] = []
+    report = crawl.SeedReport()
+    crawl.verify_queue(store, lambda: fetch, report, batch=4, sleep=waits.append)
+    assert waits == [crawl.COOL_DOWN] * 2  # two refused batches, then all four answer
+    assert report.checked == 4 and report.unsure == 0 and report.found["ashby"] == 4
+
+    store.queue_seeds([("ashby", "late")])
+    refusals["left"] = 10**6  # never answers: gives up after COOL_DOWNS waits
+    waits.clear()
+    stuck = crawl.SeedReport()
+    lines: list[str] = []
+    crawl.verify_queue(store, lambda: fetch, stuck, sleep=waits.append, say=lines.append)
+    assert len(waits) == crawl.COOL_DOWNS and "stopping" in lines[-1]
+    assert store.pending_seeds(5) == [("ashby", "late")]
+    store.close()
+
+
+def test_workable_requests_are_spaced(monkeypatch: Any) -> None:
+    monkeypatch.setattr(discover, "MIN_GAP", {"workable.com": 0.05})
+    times: list[float] = []
+
+    def fetch(url: str, **_: Any) -> str:
+        times.append(time.monotonic())
+        return "{}"
+
+    get = discover.polite(fetch)
+    for n in range(3):
+        get(f"https://apply.workable.com/api/v1/widget/accounts/co{n}")
+    assert all(b - a >= 0.045 for a, b in itertools.pairwise(times))
