@@ -133,7 +133,9 @@ class SeedReport:
         def per(c: Counter[str]) -> str:
             return ", ".join(f"{discover.PORTAL_NAMES.get(p, p)} {n}" for p, n in c.most_common())
 
-        if self.via == "list":
+        if self.via == "queue":
+            parts = ["The queue"]
+        elif self.via == "list":
             parts = [
                 f"{self.files} file(s): {self.addresses} links "
                 f"({self.other_links} on systems Job Hunter doesn't read), "
@@ -378,9 +380,13 @@ def verify(
     workers: int = discover.AT_ONCE,
     say: Say = lambda _m: None,
     via: str = "crawl",
+    skip: set[tuple[str, str]] | None = None,
 ) -> None:
-    """Check up to `limit` queued ids: a company is added only if its job list loads."""
-    todo = store.pending_seeds(limit)
+    """Check up to `limit` queued ids: a company is added only if its job list loads. Ids
+    whose site didn't answer clearly stay queued; they are added to `skip` (when given) so
+    a longer run doesn't ask for them again."""
+    skip = skip if skip is not None else set()
+    todo = [t for t in store.pending_seeds(limit + len(skip)) if t not in skip][: max(0, limit)]
     if todo:
         say(f"Checking {len(todo)} company job boards (8 at a time)...")
 
@@ -397,6 +403,7 @@ def verify(
         for (portal, slug), got in zip(todo, pool.map(one, todo), strict=True):
             if isinstance(got, discover.Unsure):
                 report.unsure += 1
+                skip.add((portal, slug))
                 continue
             report.checked += 1
             store.seed_checked(portal, slug, day)
@@ -404,6 +411,32 @@ def verify(
             if got and store.watch(got.portal, got.slug, got.name, got.via, day):
                 report.found[portal] += 1
     report.waiting = store.pending_seeds_count()
+
+
+def verify_queue(
+    store: Any,
+    fetch: Fetch,
+    report: SeedReport,
+    *,
+    batch: int = 200,
+    limit: int | None = None,
+    say: Say = lambda _m: None,
+) -> None:
+    """Check the whole queue (or `limit` ids), `batch` at a time, saying how it goes. Each
+    id is marked as it is checked, so stopping and running it again carries on."""
+    skip: set[tuple[str, str]] = set()
+    report.via = "queue"
+    while limit is None or report.checked + report.unsure < limit:
+        room = batch if limit is None else min(batch, limit - report.checked - report.unsure)
+        before = report.checked + report.unsure
+        verify(store, fetch, report, limit=room, skip=skip)
+        if report.checked + report.unsure == before:
+            break  # nothing left to try
+        say(
+            f"{report.checked:,} checked, {sum(report.found.values()):,} companies added, "
+            f"{report.unsure:,} didn't answer clearly (kept for later), "
+            f"{report.waiting:,} still queued"
+        )
 
 
 def seed(

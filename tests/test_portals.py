@@ -555,3 +555,32 @@ def test_board_companies_api(board: Any) -> None:  # noqa: F811
     assert slugs["acme0"]["portal_name"] == "Ashby" and slugs["acme0"]["via"] == "crawl"
     status, left, _ = c.call("DELETE", "/api/companies", {"portal": "ashby", "slug": "acme0"})
     assert status == 200 and [x["slug"] for x in left["companies"]] == ["acme3"]
+
+
+def test_verify_the_whole_queue(tmp_path: Path) -> None:
+    store = explore.ListingStore(tmp_path / "explore.db")
+    store.queue_seeds([("ashby", f"co{n}") for n in range(7)])
+    calls: list[str] = []
+
+    def fetch(url: str, **_: Any) -> str:
+        calls.append(url)
+        slug = url.rsplit("/", 1)[1].split("?")[0]
+        if slug == "co5":
+            raise PostingError("the page answered HTTP 503")  # not clear: kept for later
+        if slug in ("co1", "co4"):
+            return json.dumps({"jobs": [{"title": "Engineer", "descriptionPlain": "x"}]})
+        raise PostingError("the page answered HTTP 404")
+
+    lines: list[str] = []
+    report = crawl.SeedReport()
+    crawl.verify_queue(store, fetch, report, batch=3, say=lines.append)
+    assert report.checked == 6 and report.unsure == 1 and report.found["ashby"] == 2
+    assert {c["slug"] for c in store.companies()} == {"co1", "co4"}
+    assert sum("/co5" in u for u in calls) == 1  # asked once in the run, not over and over
+    assert store.pending_seeds(10) == [("ashby", "co5")]  # still queued for a later run
+    assert len(lines) == 3 and "2 companies added" in lines[-1]
+    assert report.text().startswith("The queue; checked 6, added 2")
+    limited = crawl.SeedReport()
+    crawl.verify_queue(store, fetch, limited, limit=0)
+    assert limited.checked == 0
+    store.close()

@@ -163,7 +163,9 @@ found), and a 429 never counts as "not found".
 - **Common Crawl**: `jobhunt companies seed` (or **Find more** on the board, and once a
   week in the morning run) asks Common Crawl's public index which addresses on each
   system it has seen, takes the company id from each, and checks a few hundred new ones
-  a run (each refresh checks 50 more while any wait).
+  a run (each refresh checks 200 more while any wait). `jobhunt companies verify --all`
+  checks the whole queue now, 200 at a time with the same limits, saying how far it is;
+  stop it any time and run it again to carry on.
   If Common Crawl's index server is down, the same index is read from its public file
   server instead (small byte-range reads of the index files). Lever doesn't let crawlers
   in, so Common Crawl has no Lever companies.
@@ -213,7 +215,7 @@ reading one, and nothing adds it back by itself. Two companies can share a name 
 
 **In the terminal**: `jobhunt companies list`, `add <link or name>`, `remove <link or
 portal:id>`, `seed [--crawls 2 --pages 2 --check 200]`, `check [--minutes 10]`,
-`import <file or folder> [--check 200]`.
+`import <file or folder> [--check 200]`, `verify [--all | --check 200]`.
 
 Company ids in config.yaml look like `greenhouse:gitlab`, `paylocity:{guid}`,
 `cats:{sub}/{portal id}` and `workday:{tenant}/wd5/{site}`, all taken from a real link.

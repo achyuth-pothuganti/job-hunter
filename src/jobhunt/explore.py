@@ -451,7 +451,7 @@ def watched_boards(cfg: Config, store: ListingStore) -> list[str]:
     return list(out)
 
 
-SEEDS_PER_REFRESH = 50  # Common Crawl ids checked on each refresh, while any are queued
+SEEDS_PER_REFRESH = 200  # Common Crawl ids checked on each refresh, while any are queued
 BUDGET_SECONDS = 600  # reading career pages stops starting new ones after this long
 
 

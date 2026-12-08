@@ -381,6 +381,14 @@ def cmd_companies(args: argparse.Namespace) -> None:
             print(report.text())
             for e in report.errors[:5]:
                 print(f"Note: {e}")
+        elif args.action == "verify":
+            report = crawl.SeedReport()
+            print(f"Checking the queued company job boards ({store.pending_seeds_count():,})...")
+            crawl.verify_queue(
+                store, discover.polite(crawl.fetch_api), report,
+                limit=None if args.all else args.check, say=print,
+            )  # fmt: skip
+            print(report.text())
         elif args.action == "check":
             report = explore.refresh(
                 cfg, store, sources=["portals"], budget=args.minutes * 60, say=print
@@ -519,7 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
         "companies",
         help="company career pages Explore reads: list, add <link>, remove, seed, check, import",
     )
-    s.add_argument("action", choices=["list", "add", "remove", "seed", "check", "import"])
+    s.add_argument("action", choices=["list", "add", "remove", "seed", "verify", "check", "import"])
     s.add_argument(
         "target",
         nargs="*",
@@ -527,7 +535,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--crawls", type=int, default=2, help="seed: newest Common Crawl crawls")
     s.add_argument("--pages", type=int, default=2, help="seed: index pages per job site")
-    s.add_argument("--check", type=int, default=200, help="seed, import: companies to check now")
+    s.add_argument(
+        "--check", type=int, default=200, help="seed, import, verify: companies to check now"
+    )
+    s.add_argument("--all", action="store_true", help="verify: the whole queue")
     s.add_argument("--minutes", type=float, default=10, help="check: time budget")
     s.set_defaults(fn=cmd_companies)
     s = sub.add_parser("sheet", help="rebuild and open the spreadsheet")
