@@ -727,11 +727,46 @@ function adzunaSection(az) {
   ];
 }
 
+async function linkedinSection() {
+  const st = await attempt(() => api("contacts"));
+  if (!st) return [];
+  const file = h("input", { type: "file", accept: ".csv,text/csv" });
+  const load = async () => {
+    const f = file.files[0];
+    if (!f) return toast("Pick Connections.csv first");
+    if (/\.zip$/i.test(f.name)) return toast("Open the .zip LinkedIn sent (double-click it), then pick Connections.csv inside");
+    if (f.size > 900000) return toast("That file is too big for the page: use the terminal command below");
+    const text = await f.text();
+    const r = await attempt(() => api("contacts/import", { text }));
+    if (r) { toast(r.report); showSettings("connections"); }
+  };
+  const forget = async () => {
+    if (!(await confirmBox("Forget your contacts?", "Removes every imported contact from this Mac. Your LinkedIn account isn't touched.", "Forget them"))) return;
+    if (await attempt(() => api("contacts/forget", {}))) { toast("Forgotten"); showSettings("connections"); }
+  };
+  const days = Math.ceil((new Date(`${st.export_change}T00:00:00`) - new Date()) / 86400000);
+  return [
+    h("h3", { text: "LinkedIn connections (you download them)" }),
+    h("p", { class: "muted", text: "Shows who you know at each company, on Explore cards and Today (“You know 2 here”), and adds the filter “I know someone there”. Referred applicants get interviews far more often than cold applications, so it's worth a look before you apply. Job Hunter never logs in to LinkedIn or looks anyone up: you download your own data from LinkedIn and pick the file here. It stays on this Mac (~/JobHunt/contacts.db) and is never sent to Claude." }),
+    h("div", { class: "conn-row" }, statusDot(st.with_company > 0, `${st.contacts.toLocaleString()} contacts (${st.with_company.toLocaleString()} with a company)`, "No contacts yet")),
+    days > 0 ? h("p", { class: "warn", text: `Download it soon: several outlets report (LinkedIn hasn't confirmed) that downloads requested from ${st.export_change} may leave out each contact's company and position, which this needs. ${days} day${days === 1 ? "" : "s"} left.` }) : null,
+    h("ol", { class: "steps" },
+      h("li", {}, "On LinkedIn: Settings, Data privacy, ", h("a", { href: "https://www.linkedin.com/mypreferences/d/download-my-data", target: "_blank", rel: "noopener noreferrer", text: "Get a copy of your data" }), ", pick Connections and request it. LinkedIn emails a link, usually within minutes."),
+      h("li", { text: "Download the .zip and double-click it to open it." }),
+      h("li", {}, "Pick Connections.csv below (or in Terminal: ", h("code", { text: "jobhunt contacts import ~/Downloads/Connections.csv" }), ").")),
+    h("div", { class: "dlg-actions" },
+      file,
+      st.contacts > 0 && h("button", { class: "ghost", onclick: forget, text: "Forget contacts" }),
+      h("button", { class: "primary", onclick: load, text: st.contacts ? "Import again" : "Import" })),
+  ];
+}
+
 SETTINGS_RENDER.connections = async () => {
   const r = await attempt(() => api("connections"));
   if (!r) return null;
   const c = r.claude;
   return [
+    ...(await linkedinSection()),
     ...gmailSection(r.gmail),
     h("h3", { text: "Claude (Desktop or Code)" }),
     h("p", { class: "muted", text: "Talk to your board from Claude: “what should I do today?”, “find remote Django contracts in Explore and add the best two”, “tailor #37”, “I had an interview with Atash”. It runs on this Mac only. Claude can't apply or submit anything: you still do that." }),
@@ -905,6 +940,7 @@ function jobLine(i, ...extra) {
       i.fit !== null && i.fit !== undefined && h("span", { class: "pill", text: `Fit ${i.fit}` }),
       i.salary && h("span", { class: "chip", text: i.salary }),
       i.posted_days !== null && i.posted_days !== undefined && h("span", { class: `chip${i.posted_days <= 2 ? " on" : ""}`, text: ago(i.posted_days) }),
+      knowChip(i),
       ...(i.flags || []).map((g) => h("span", { class: "chip warn", title: GHOST_HINTS[g] ? `${GHOST_HINTS[g]}. Check the posting is still open before you apply.` : FLAG_HINTS[g] || "", text: g })),
       ...extra));
 }
@@ -1099,6 +1135,7 @@ function filterBody() {
     hide_excluded: $("ex-rules").checked, hide_board: $("ex-hide-board").checked,
     hide_agency: $("ex-hide-agency").checked, hide_ghost: $("ex-hide-ghost").checked,
     hide_no_sponsor: $("ex-hide-nosponsor").checked, sponsors: $("ex-sponsors").checked,
+    know_someone: $("ex-know").checked,
     company: ex.company || $("ex-company").value, hide_companies: $("ex-hide-co").value,
     sort: $("ex-sort").value,
   };
@@ -1167,7 +1204,7 @@ function renderExploreSide() {
     class: ex.days === n ? "on" : "", text: `${label} · ${(f.days[String(n)] || 0).toLocaleString()}`,
     onclick: () => { ex.days = n; searchExplore(true); },
   })));
-  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost", "hide_no_sponsor", "sponsors"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
+  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost", "hide_no_sponsor", "sponsors", "know_someone"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
   $("ex-top-co").replaceChildren(...f.company.map(([name, n]) => h("button", {
     class: ex.company === name ? "on" : "", text: `${name} · ${n}`,
     onclick: () => { ex.company = ex.company === name ? "" : name; $("ex-company").value = ""; searchExplore(true); },
@@ -1210,6 +1247,7 @@ function exploreRow(l) {
         l.excluded && h("span", { class: "chip warn", title: "Your excluded titles/companies in Settings", text: `excluded: ${l.excluded}` }),
         l.agency && h("span", { class: "chip", title: `Looks like a staffing agency: ${l.agency}`, text: "Agency" }),
         ...(l.ghost || []).map((g) => h("span", { class: "chip warn", title: GHOST_HINTS[g] || "", text: g })),
+        knowChip(l),
         ...(l.visa || []).map((v) => h("span", { class: v === "sponsors" ? "chip good" : "chip warn", title: `${FLAG_HINTS[VISA_LABELS[v]]} The posting says: ${l.visa_note}`, text: VISA_LABELS[v] })),
       )),
     h("div", { class: "side" },
@@ -1240,6 +1278,15 @@ function updateAddButton() {
 }
 
 // --- Explore filters: nothing is on until you pick it; your picks are remembered --------
+// "You know 2": the people from your LinkedIn connections at this company.
+function knowChip(item) {
+  if (!item.contacts || !item.contacts.length) return null;
+  const n = item.contacts_n || item.contacts.length;
+  const names = item.contacts.map((p) => (p.position ? `${p.name} (${p.position})` : p.name)).join(", ");
+  const more = n > item.contacts.length ? ` and ${n - item.contacts.length} more` : "";
+  return h("span", { class: "chip good", title: `From your LinkedIn connections: ${names}${more}. By the company they listed when you downloaded the file; check they still work there before you ask.`, text: n === 1 ? `You know ${item.contacts[0].name}` : `You know ${n} here` });
+}
+
 const VISA_LABELS = { "no-sponsor": "No sponsorship", citizens: "US citizens only", clearance: "Clearance", sponsors: "Mentions sponsorship" };
 const FLAG_HINTS = {
   "No sponsorship": "The posting says it can't sponsor a visa (now or later).",
@@ -1252,7 +1299,7 @@ const GHOST_HINTS = {
   Old: "Posted more than 45 days ago, or open in Explore that long",
   "Possibly evergreen": "A standing ad (talent pool, general application) rather than one opening",
 };
-const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost", "ex-hide-nosponsor", "ex-sponsors"];
+const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost", "ex-hide-nosponsor", "ex-sponsors", "ex-know"];
 const FILTER_TEXTS = ["ex-q", "ex-loc", "ex-company", "ex-hide-co"];
 const FILTER_KEY = "jobhunt-explore-filters-v2";
 

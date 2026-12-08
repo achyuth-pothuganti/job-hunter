@@ -1135,9 +1135,11 @@ class ListingStore:
         offset: int = 0,
         limit: int = 50,
         today: date | None = None,
+        known: Iterable[str] = (),
     ) -> dict[str, Any]:
         """One page of listings matching f, the total, and how many each filter option
-        would show (with the other filters applied)."""
+        would show (with the other filters applied). `known`: the companies (as written on
+        listings) where you know someone, for the "I know someone there" filter."""
         on_board = on_board or {}
         today = today or date.today()
         with self._lock:
@@ -1147,6 +1149,11 @@ class ListingStore:
             c.executemany(
                 "INSERT OR IGNORE INTO temp.board_urls VALUES (?)",
                 [(normalize_url(u),) for u in on_board],
+            )
+            c.execute("CREATE TEMP TABLE IF NOT EXISTS known_companies (name TEXT PRIMARY KEY)")
+            c.execute("DELETE FROM temp.known_companies")
+            c.executemany(
+                "INSERT OR IGNORE INTO temp.known_companies VALUES (?)", [(n,) for n in known]
             )
             parts = f.where(today)
             where, args = _join(parts.values())
@@ -1231,6 +1238,7 @@ class ListingStore:
             ("hide_ghost", _NOT_GHOST.replace("?", f"'{_old_since(today)}'")),
             ("hide_no_sponsor", _VISA_OK),
             ("sponsors", "visa LIKE '% sponsors %'"),
+            ("know_someone", _KNOWN),
         ):
             where, args = without(name)
             out[name] = (
@@ -1503,6 +1511,7 @@ def _join(parts: Iterable[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
     return (" AND ".join(sql) or "1"), args
 
 
+_KNOWN = "company IN (SELECT name FROM temp.known_companies)"
 _VISA_OK = " AND ".join(f"visa NOT LIKE '% {t} %'" for t in signals.VISA_BLOCKS)
 
 
@@ -1547,6 +1556,7 @@ class Filters:
     hide_ghost: bool = False  # reposted, old (45+ days) or possibly evergreen
     hide_no_sponsor: bool = False  # says no sponsorship, US citizens only or a clearance
     sponsors: bool = False  # says it sponsors visas
+    know_someone: bool = False  # a company where one of your contacts works
     source: list[str] = field(default_factory=list)  # empty: every source
     company: str = ""
     hide_companies: list[str] = field(default_factory=list)
@@ -1576,6 +1586,7 @@ class Filters:
             hide_ghost=bool(raw.get("hide_ghost")),
             hide_no_sponsor=bool(raw.get("hide_no_sponsor")),
             sponsors=bool(raw.get("sponsors")),
+            know_someone=bool(raw.get("know_someone")),
             source=words(raw.get("source")),
             company=str(raw.get("company") or "")[:100],
             hide_companies=words(raw.get("hide_companies")),
@@ -1626,6 +1637,8 @@ class Filters:
             out["hide_no_sponsor"] = (_VISA_OK, [])
         if self.sponsors:
             out["sponsors"] = ("visa LIKE '% sponsors %'", [])
+        if self.know_someone:
+            out["know_someone"] = (_KNOWN, [])
         if self.source:
             out["source"] = (f"source IN ({','.join('?' * len(self.source))})", self.source)
         if self.company.strip():

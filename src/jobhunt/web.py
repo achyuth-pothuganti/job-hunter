@@ -30,6 +30,7 @@ from jobhunt import (
     alerts,
     claude_mcp,
     config,
+    contacts,
     crawl,
     daily,
     discover,
@@ -244,6 +245,13 @@ def _board_key(root: Path) -> str:
     return key
 
 
+def _add_people(item: dict[str, Any], people: dict[str, list[dict[str, str]]]) -> None:
+    found = people.get(item.get("company") or "")
+    if found:
+        item["contacts"] = found[: contacts.MAX_SHOWN]
+        item["contacts_n"] = len(found)
+
+
 class Board:
     def __init__(
         self,
@@ -269,6 +277,7 @@ class Board:
         self._lock = threading.RLock()  # the board's own App: one request at a time
         self.tasks = Tasks(self._task_app)
         self.listings = explore.ListingStore(explore.store_path(cfg))
+        self.contacts = contacts.ContactStore(contacts.path(cfg.root))
         self.launch_agents: Path | None = None  # tests: a temporary folder
         self.launchctl: daily.Runner = daily._launchctl
         self.claude_desktop: Path | None = None  # tests: Claude Desktop's settings file
@@ -283,6 +292,7 @@ class Board:
     def close(self) -> None:
         self.app.close()
         self.listings.close()
+        self.contacts.close()
 
     # --- routes --------------------------------------------------------------------------
 
@@ -299,9 +309,19 @@ class Board:
                 case "POST", ["jobs", job_id, "followup"]:
                     return self.follow_up(self._job(job_id), body)
                 case "GET", ["today"]:
-                    return today.build(
-                        self.app, self.listings, schedule=daily.schedule_status(self.launch_agents)
-                    )
+                    return self.with_contacts(
+                        today.build(
+                            self.app, self.listings,
+                            schedule=daily.schedule_status(self.launch_agents),
+                        )
+                    )  # fmt: skip
+                case "GET", ["contacts"]:
+                    return self.contacts_state()
+                case "POST", ["contacts", "import"]:
+                    return self.contacts_import(body)
+                case "POST", ["contacts", "forget"]:
+                    self.contacts.forget()
+                    return self.contacts_state()
                 case "POST", ["daily", "run"]:
                     return self.daily_run()
                 case "POST", ["daily", "schedule"]:
@@ -601,7 +621,8 @@ class Board:
         }
 
     def explore_search(self, body: dict[str, Any]) -> dict[str, Any]:
-        """A page of listings for what you picked (search text, filters, sort)."""
+        """A page of listings for what you picked (search text, filters, sort), with the
+        people you know at each company."""
         filters = explore.Filters.from_dict(body)
         on_board = {j.url: j.id for j in self.app.store.list() if j.id is not None}
         try:
@@ -609,7 +630,39 @@ class Board:
             limit = max(1, min(100, int(body.get("limit") or 50)))
         except (TypeError, ValueError) as exc:
             raise HttpError(HTTPStatus.BAD_REQUEST, "offset and limit must be numbers") from exc
-        return self.listings.search(filters, on_board=on_board, offset=offset, limit=limit)
+        people = self.contacts.at(self.listings.company_names()) if self.has_contacts() else {}
+        got = self.listings.search(
+            filters, on_board=on_board, offset=offset, limit=limit, known=people.keys()
+        )
+        for item in got["items"]:
+            _add_people(item, people)
+        got["has_contacts"] = bool(people) or self.has_contacts()
+        return got
+
+    def has_contacts(self) -> bool:
+        return self.contacts.count()["with_company"] > 0
+
+    def with_contacts(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Today's jobs, each with the people you know at its company."""
+        lists = [state.get(k) or [] for k in ("follow_up", "ready", "almost", "tailor")]
+        if self.has_contacts():
+            people = self.contacts.at(i.get("company") or "" for items in lists for i in items)
+            for items in lists:
+                for item in items:
+                    _add_people(item, people)
+        return state
+
+    def contacts_state(self) -> dict[str, Any]:
+        return self.contacts.count() | {"export_change": contacts.EXPORT_CHANGE}
+
+    def contacts_import(self, body: dict[str, Any]) -> dict[str, Any]:
+        """LinkedIn's Connections.csv, as the page read it from the file you picked."""
+        try:
+            people = contacts.parse(str(body.get("text") or ""))
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        report = self.contacts.add(people)
+        return self.contacts_state() | {"report": report.text()}
 
     def explore_one(self, listing_id: str) -> dict[str, Any]:
         item = self.listings.get(int(listing_id)) if listing_id.isdigit() else None

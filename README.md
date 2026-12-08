@@ -308,6 +308,27 @@ There is **no apply or submit tool**: Claude can record that you applied (your
 `min_ats_to_apply` rule still holds), but applying is done by you, in your browser.
 Tailoring through Claude follows the same honesty rules as everywhere else.
 
+### LinkedIn connections (a file you download)
+
+Explore cards and Today show who you know at each company ("You know 2 here", with names
+and positions on hover), and Explore gets the filter **I know someone there**. Referred
+applicants get interviews far more often than cold applications, so it's worth asking
+before you apply.
+
+Job Hunter never logs in to LinkedIn or looks anyone up. You download your own data: on
+LinkedIn, Settings, Data privacy, *Get a copy of your data*, pick **Connections**; LinkedIn
+emails a link. Open the .zip and pick `Connections.csv` in Settings, Connections (or run
+`jobhunt contacts import ~/Downloads/Connections.csv`; the .zip works there too). It is
+kept only on this Mac (`~/JobHunt/contacts.db`, readable only by you) and never sent to
+Claude. *Forget contacts* removes it.
+
+Matching is by the company each person listed when you downloaded the file, compared the
+way discovery compares names ("Acme Data, Inc." = "AcmeData", "Palantir Technologies" =
+"Palantir"). People change jobs, so check before you ask. Several outlets report (LinkedIn
+hasn't confirmed) that downloads requested from 20 December 2026 may leave out company and
+position: download yours before then. A later file without companies still loads and keeps
+the companies you imported before.
+
 ### Gmail (read-only job sync)
 
 Settings → *Connections* → Gmail: your address and a Google **app password**
@@ -361,6 +382,7 @@ site passwords or cookies and never signs in for you.
 | `jobhunt mark 12 interviewing --note "Call Tue 3pm"` | Statuses: applied, replied, interviewing, offer, rejected, not_interested, closed |
 | `jobhunt daily` | The morning run once (`--explore-only` skips the searches and uses no AI) |
 | `jobhunt schedule on --at 07:30` | Run it every weekday by itself (`off`, or no word for its status) |
+| `jobhunt contacts import <file>` | Your LinkedIn Connections.csv (or its .zip); `contacts` alone shows the count, `contacts forget` removes them |
 | `jobhunt alerts` | The light check once (`--notify` shows notifications); `alerts on --start 8 --end 20`, `off`, `status` |
 | `jobhunt note 12 "Referred by Priya"` | Add a note |
 | `jobhunt tailor 12` | Tailor for one specific job (even a low-scoring one) |
@@ -394,6 +416,7 @@ site passwords or cookies and never signs in for you.
 | `explore.db` | Explore's listings, watched companies and the history behind the Reposted flag |
 | `agencies.txt` | Your known staffing agencies (edit freely) |
 | `alerts.json` | Your saved searches for alerts and the alerts schedule |
+| `contacts.db` | Your LinkedIn connections, if you imported them (name, profile link, company, position) |
 
 ## How it stays honest
 

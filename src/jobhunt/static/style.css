@@ -338,3 +338,4 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .co-tools { display: flex; gap: 8px; }
 .co-tools input { flex: 1; }
 .co-row .chip.warn { margin-left: 6px; }
+p.warn { color: var(--warn); font-size: 13px; }

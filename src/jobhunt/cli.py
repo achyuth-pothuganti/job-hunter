@@ -284,6 +284,28 @@ def cmd_daily(args: argparse.Namespace) -> None:
         daily.notify(report.headline())
 
 
+def cmd_contacts(args: argparse.Namespace) -> None:
+    """People you know (from LinkedIn's Connections.csv, which you download yourself)."""
+    from jobhunt import contacts
+
+    cfg = config.load()
+    store = contacts.ContactStore(contacts.path(cfg.root))
+    try:
+        if args.action == "import":
+            if not args.file:
+                raise ValueError("Give the Connections.csv (or the .zip LinkedIn sent you).")
+            people = contacts.parse(contacts.read_file(Path(args.file).expanduser()))
+            print(store.add(people).text())
+        elif args.action == "forget":
+            store.forget()
+            print("Forgot every imported contact.")
+        n = store.count()
+        print(f"{n['contacts']:,} contacts, {n['with_company']:,} with a company "
+              f"(kept in {contacts.path(cfg.root)}, only on this Mac).")  # fmt: skip
+    finally:
+        store.close()
+
+
 def cmd_alerts(args: argparse.Namespace) -> None:
     """The light check: watched career pages, then new matches for your saved searches."""
     from jobhunt import alerts, explore
@@ -504,6 +526,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--explore-only", action="store_true", help="skip the searches (no AI)")
     s.add_argument("--notify", action="store_true", help="show a macOS notification when done")
     s.set_defaults(fn=cmd_daily)
+    s = sub.add_parser(
+        "contacts", help="people you know, from LinkedIn's Connections.csv you download"
+    )
+    s.add_argument("action", choices=("import", "count", "forget"), nargs="?", default="count")
+    s.add_argument("file", nargs="?", help="import: Connections.csv or the .zip it came in")
+    s.set_defaults(fn=cmd_contacts)
     s = sub.add_parser(
         "alerts", help="the light check for new matches of your saved searches (no AI)"
     )
