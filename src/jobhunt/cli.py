@@ -306,6 +306,39 @@ def cmd_contacts(args: argparse.Namespace) -> None:
         store.close()
 
 
+def cmd_h1b(args: argparse.Namespace) -> None:
+    """The government's H-1B records (files you download), and what they say about a company."""
+    from jobhunt import h1b
+
+    cfg = config.load()
+    store = h1b.H1BStore(h1b.path(cfg.root))
+    try:
+        if args.action == "import":
+            files = [Path(f).expanduser() for f in args.args]
+            if not files:
+                files = h1b.downloads(Path.home() / "Downloads")
+                if not files:
+                    raise ValueError(
+                        "Give the files, or download them to ~/Downloads first: "
+                        f"LCA_Disclosure_Data_FY....xlsx from {h1b.DOL_PAGE} and the USCIS "
+                        f"Employer Data Hub .csv from {h1b.USCIS_PAGE}"
+                    )
+            for f in files:
+                print(f"Importing {f.name} (a big .xlsx takes a few minutes)...", flush=True)
+                print(store.import_file(f, say=lambda m: print(m, flush=True)))
+        elif args.action == "show":
+            company = " ".join(args.args)
+            got = store.summary(company, args.title or "")
+            print(h1b.text(got) if got else f"No H-1B records found for {company!r}.")
+            return
+        st = store.status()
+        print(f"{st['lca']:,} certified H-1B LCAs (latest FY{st['lca_latest'] or '-'}), "
+              f"{st['uscis']:,} USCIS employer rows (latest FY{st['uscis_latest'] or '-'}), "
+              f"in {h1b.path(cfg.root)}.")  # fmt: skip
+    finally:
+        store.close()
+
+
 def cmd_alerts(args: argparse.Namespace) -> None:
     """The light check: watched career pages, then new matches for your saved searches."""
     from jobhunt import alerts, explore
@@ -532,6 +565,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=("import", "count", "forget"), nargs="?", default="count")
     s.add_argument("file", nargs="?", help="import: Connections.csv or the .zip it came in")
     s.set_defaults(fn=cmd_contacts)
+    s = sub.add_parser(
+        "h1b", help="H-1B records from DOL and USCIS files you download: import, status, show"
+    )
+    s.add_argument("action", choices=("import", "status", "show"), nargs="?", default="status")
+    s.add_argument("args", nargs="*", help="import: files (default: ~/Downloads); show: company")
+    s.add_argument("--title", help="show: a job title, to count this employer's similar filings")
+    s.set_defaults(fn=cmd_h1b)
     s = sub.add_parser(
         "alerts", help="the light check for new matches of your saved searches (no AI)"
     )

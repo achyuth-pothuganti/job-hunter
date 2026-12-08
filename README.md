@@ -354,6 +354,34 @@ contacts* keeps this log). If they haven't replied a week later, Today's **Nudge
 offers one short follow-up; after that it stops reminding you. *They replied* and *Stop*
 end it.
 
+### H-1B records (government files you download)
+
+For international students: each job's details get an **H-1B record** from the government's
+own data, and Explore gets the filter **Filed H-1Bs (gov data)** with a chip on each card
+("H-1B: 41 LCAs, 22 new approved").
+
+- **Labor Department LCA files** ([disclosure data](https://www.dol.gov/agencies/eta/foreign-labor/performance),
+  `LCA_Disclosure_Data_FY2026_Q1.xlsx` to `Q4`): certified H-1B Labor Condition
+  Applications, the wage filing made before a petition. The panel shows the latest year's
+  count, wage levels I to IV (I and II usually mean entry level; since March 2026 the
+  lottery gives Level I one entry and Level IV four), the median offered wage, new hires
+  and transfers, filings for titles like this job's and in its state, and the titles filed
+  most.
+- **USCIS H-1B Employer Data Hub** ([CSV per fiscal year](https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub)):
+  approvals and denials. *New employment* includes F-1 (OPT) to H-1B changes of status;
+  newer files also have *change of employer* (transfers).
+- **Possibly cap-exempt** (no lottery) when the employer looks like a university, hospital
+  or research institute, or files as an educational institution. There is no official list.
+
+The Labor Department's site refuses automated downloads, so download the files in your
+browser, leave them in Downloads and click **Import** in Settings → Connections (or run
+`jobhunt h1b import`, or give the files). They're kept in `~/JobHunt/h1b.db`; importing a
+file again replaces it. Employers are matched by name: the same name, the name without words
+like Technologies, and for one-word names their other legal names (Amazon: AMAZON.COM
+SERVICES, AMAZON WEB SERVICES; never META SOFT for Meta). The panel lists the names it
+matched. It's research help, not a verdict: an LCA isn't an approval, counts include
+renewals and transfers, and none of it says whether a team sponsors new graduates.
+
 ### Gmail (read-only job sync)
 
 Settings → *Connections* → Gmail: your address and a Google **app password**
@@ -426,6 +454,7 @@ site passwords or cookies and never signs in for you.
 | `jobhunt daily` | The morning run once (`--explore-only` skips the searches and uses no AI) |
 | `jobhunt schedule on --at 07:30` | Run it every weekday by itself (`off`, or no word for its status) |
 | `jobhunt contacts import <file>` | Your LinkedIn Connections.csv (or its .zip); `contacts` alone shows the count, `contacts forget` removes them |
+| `jobhunt h1b import [files]` | Import the DOL LCA .xlsx and USCIS Data Hub .csv files (default: the ones in ~/Downloads); `h1b` alone shows what's imported, `h1b show <company> [--title ...]` prints its record |
 | `jobhunt alerts` | The light check once (`--notify` shows notifications); `alerts on --start 8 --end 20`, `off`, `status` |
 | `jobhunt note 12 "Referred by Priya"` | Add a note |
 | `jobhunt tailor 12` | Tailor for one specific job (even a low-scoring one) |
@@ -461,6 +490,7 @@ site passwords or cookies and never signs in for you.
 | `alerts.json` | Your saved searches for alerts and the alerts schedule |
 | `contacts.db` | Your LinkedIn connections, if you imported them (name, profile link, company, position), and the log of messages you sent |
 | `posts.db` | Hiring posts you saved (the post's text, author, headline, links) |
+| `h1b.db` | The DOL LCA and USCIS H-1B files you imported (public government data) |
 
 ## How it stays honest
 

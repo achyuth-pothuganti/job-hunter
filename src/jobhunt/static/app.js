@@ -265,6 +265,56 @@ async function select(id) {
   renderBoard();
 }
 
+// --- H-1B record: the government's own files, imported on this Mac (h1b.py) -------------
+function h1bSection(d) {
+  if (!d.h1b_ready) return null; // nothing imported: Settings, Connections explains how
+  const r = d.h1b;
+  if (!r) return section("H-1B record", h("p", { class: "muted", text: `No H-1B filings or approvals under “${d.company || "this company"}” in the files you imported. Small companies, new companies and other legal names can be missing; it doesn't mean they won't sponsor.` }));
+  const money = (n) => (n ? `$${Math.round(n / 1000)}k` : "–");
+  const l = r.lca;
+  const rows = [];
+  if (l) {
+    const lv = l.levels;
+    rows.push(h("div", {}, h("b", { text: `${l.count.toLocaleString()} certified H-1B LCAs in FY${l.fy}` }),
+      h("span", { class: "muted", text: ` · median offered ${money(l.median_wage)} · ${l.new_hires} new hires, ${l.transfers} transfers` })));
+    rows.push(h("div", { class: "muted", title: "Prevailing-wage level of each filing. Level I-II usually means entry level; the H-1B lottery since March 2026 gives Level I one entry and Level IV four.", text: `Wage levels: I ${lv.I}, II ${lv.II}, III ${lv.III}, IV ${lv.IV}${l.entry_share !== null ? ` (${l.entry_share}% at I-II)` : ""}` }));
+    if (l.similar) rows.push(h("div", { text: l.similar.count ? `${l.similar.count} for titles like “${l.similar.title}”, median ${money(l.similar.median_wage)}` : `None for titles like “${l.similar.title}”` }));
+    if (l.state) rows.push(h("div", { class: "muted", text: `${l.state.count} with a worksite in ${l.state.state}` }));
+    if (l.titles.length) rows.push(h("div", { class: "muted", text: `Most filed: ${l.titles.map(([t, n]) => `${t} (${n})`).join(", ")}` }));
+  }
+  for (const y of r.uscis) {
+    rows.push(h("div", {}, h("b", { text: `USCIS FY${y.fy}: ${y.new_ok} new-employment approvals` }),
+      h("span", { class: "muted", text: ` · ${y.new_no} denied${y.transfer_ok !== null ? ` · ${y.transfer_ok} transfers approved` : ""} · ${y.continuing_ok} continuing` })));
+  }
+  if (r.cap_exempt) rows.push(h("p", { class: "callout", text: `Possibly cap-exempt (no lottery): ${r.cap_exempt} There's no official list; ask them.` }));
+  return section("H-1B record (government data)",
+    ...rows,
+    h("div", { class: "muted", style: "font-size:12px;margin-top:6px", text: `Matched: ${r.names.join(", ")}` }),
+    h("details", {}, h("summary", { text: "What this can't tell you" }),
+      h("ul", { class: "checks" }, r.caveats.map((c) => h("li", { text: c }))),
+      h("p", { class: "muted" }, "Sources: ", h("a", { href: r.sources.dol, target: "_blank", rel: "noopener noreferrer", text: "DOL OFLC disclosure data" }), ", ", h("a", { href: r.sources.uscis, target: "_blank", rel: "noopener noreferrer", text: "USCIS H-1B Employer Data Hub" }), ". New employment includes F-1 (OPT) to H-1B changes of status.")));
+}
+
+async function h1bSettings() {
+  const st = await attempt(() => api("h1b"));
+  if (!st) return [];
+  const go = async () => { const t = await runTask("h1b/import", {}); if (t) toast("Importing: a big .xlsx takes a few minutes"); };
+  return [
+    h("h3", { text: "H-1B records (government files you download)" }),
+    h("p", { class: "muted", text: "Adds an H-1B record to each job (filings, wage levels, approvals) and the Explore filter “Filed H-1Bs”. It's research help, not a verdict: it can't say whether a team sponsors new grads. The Labor Department's site refuses automated downloads, so you download the files in your browser and Job Hunter imports them here (~/JobHunt/h1b.db)." }),
+    h("div", { class: "conn-row" },
+      statusDot(st.lca > 0, `${st.lca.toLocaleString()} LCAs (latest FY${st.lca_latest})`, "No LCA files yet"),
+      statusDot(st.uscis > 0, `${st.uscis.toLocaleString()} USCIS rows (latest FY${st.uscis_latest})`, "No USCIS file yet")),
+    h("ol", { class: "steps" },
+      h("li", {}, "From the ", h("a", { href: st.dol_page, target: "_blank", rel: "noopener noreferrer", text: "Labor Department's disclosure page" }), ", download the LCA files for the latest fiscal year (LCA_Disclosure_Data_FY2026_Q1.xlsx to Q4; each is big)."),
+      h("li", {}, "From the ", h("a", { href: st.uscis_page, target: "_blank", rel: "noopener noreferrer", text: "USCIS H-1B Employer Data Hub" }), ", download the data for the last two or three fiscal years as CSV."),
+      h("li", { text: "Leave them in your Downloads folder and click Import below (or in Terminal: jobhunt h1b import)." })),
+    st.waiting.length ? h("p", { class: "muted", text: `In Downloads: ${st.waiting.join(", ")}` }) : null,
+    h("div", { class: "dlg-actions" }, h("button", { class: "primary", disabled: !st.waiting.length, onclick: go, text: st.waiting.length ? `Import ${st.waiting.length} file${st.waiting.length === 1 ? "" : "s"}` : "No files in Downloads yet" })),
+    st.files.length ? h("p", { class: "muted", text: `Imported: ${st.files.map((f) => `${f.file} (${f.rows.toLocaleString()})`).join(", ")}` }) : null,
+  ];
+}
+
 // --- Hiring posts you saved: one at a time, from your screen (Chrome helper) or pasted ------
 const postsUi = { show: "new" };
 
@@ -516,7 +566,8 @@ function renderDrawer(d) {
   );
 
   const people = peopleSection(d);
-  $("drawer").replaceChildren(head, h("div", { class: "d-body" }, scores, keywords, people, checks, contact, notes, texts));
+  const visa = h1bSection(d);
+  $("drawer").replaceChildren(head, h("div", { class: "d-body" }, scores, keywords, visa, people, checks, contact, notes, texts));
   $("drawer").hidden = false;
   $("scrim").hidden = false;
 }
@@ -917,6 +968,7 @@ SETTINGS_RENDER.connections = async () => {
   const c = r.claude;
   return [
     ...(await linkedinSection()),
+    ...(await h1bSettings()),
     ...gmailSection(r.gmail),
     h("h3", { text: "Claude (Desktop or Code)" }),
     h("p", { class: "muted", text: "Talk to your board from Claude: “what should I do today?”, “find remote Django contracts in Explore and add the best two”, “tailor #37”, “I had an interview with Atash”. It runs on this Mac only. Claude can't apply or submit anything: you still do that." }),
@@ -1300,7 +1352,7 @@ function filterBody() {
     hide_excluded: $("ex-rules").checked, hide_board: $("ex-hide-board").checked,
     hide_agency: $("ex-hide-agency").checked, hide_ghost: $("ex-hide-ghost").checked,
     hide_no_sponsor: $("ex-hide-nosponsor").checked, sponsors: $("ex-sponsors").checked,
-    know_someone: $("ex-know").checked,
+    know_someone: $("ex-know").checked, has_h1b: $("ex-h1b").checked,
     company: ex.company || $("ex-company").value, hide_companies: $("ex-hide-co").value,
     sort: $("ex-sort").value,
   };
@@ -1371,7 +1423,7 @@ function renderExploreSide() {
     class: ex.days === n ? "on" : "", text: `${label} · ${(f.days[String(n)] || 0).toLocaleString()}`,
     onclick: () => { ex.days = n; searchExplore(true); },
   })));
-  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost", "hide_no_sponsor", "sponsors", "know_someone"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
+  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost", "hide_no_sponsor", "sponsors", "know_someone", "has_h1b"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
   $("ex-top-co").replaceChildren(...f.company.map(([name, n]) => h("button", {
     class: ex.company === name ? "on" : "", text: `${name} · ${n}`,
     onclick: () => { ex.company = ex.company === name ? "" : name; $("ex-company").value = ""; searchExplore(true); },
@@ -1416,6 +1468,7 @@ function exploreRow(l) {
         l.agency && h("span", { class: "chip", title: `Looks like a staffing agency: ${l.agency}`, text: "Agency" }),
         ...(l.ghost || []).map((g) => h("span", { class: "chip warn", title: GHOST_HINTS[g] || "", text: g })),
         knowChip(l),
+        h1bChip(l),
         ...(l.visa || []).map((v) => h("span", { class: v === "sponsors" ? "chip good" : "chip warn", title: `${FLAG_HINTS[VISA_LABELS[v]]} The posting says: ${l.visa_note}`, text: VISA_LABELS[v] })),
       )),
     h("div", { class: "side" },
@@ -1447,6 +1500,14 @@ function updateAddButton() {
 
 // --- Explore filters: nothing is on until you pick it; your picks are remembered --------
 // "You know 2": the people from your LinkedIn connections at this company.
+// "H-1B: 41 LCAs": the company's latest-year government records (h1b.py), if imported.
+function h1bChip(item) {
+  const r = item.h1b;
+  if (!r) return null;
+  const parts = [r.lca && `${r.lca.toLocaleString()} LCA${r.lca === 1 ? "" : "s"}`, r.new_ok && `${r.new_ok.toLocaleString()} new approved`].filter(Boolean);
+  return h("span", { class: "chip", title: "From the Labor Department's LCA files and USCIS's Employer Data Hub you imported (latest year), matched by company name. Not a promise that this role sponsors: open the job for the details.", text: `H-1B: ${parts.join(", ")}` });
+}
+
 function knowChip(item) {
   if (!item.contacts || !item.contacts.length) return null;
   const n = item.contacts_n || item.contacts.length;
@@ -1467,7 +1528,7 @@ const GHOST_HINTS = {
   Old: "Posted more than 45 days ago, or open in Explore that long",
   "Possibly evergreen": "A standing ad (talent pool, general application) rather than one opening",
 };
-const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost", "ex-hide-nosponsor", "ex-sponsors", "ex-know"];
+const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost", "ex-hide-nosponsor", "ex-sponsors", "ex-know", "ex-h1b"];
 const FILTER_TEXTS = ["ex-q", "ex-loc", "ex-company", "ex-hide-co"];
 const FILTER_KEY = "jobhunt-explore-filters-v2";
 

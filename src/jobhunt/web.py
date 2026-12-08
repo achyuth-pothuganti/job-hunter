@@ -36,6 +36,7 @@ from jobhunt import (
     discover,
     explore,
     fill,
+    h1b,
     mail,
     outreach,
     posts,
@@ -281,6 +282,8 @@ class Board:
         self.listings = explore.ListingStore(explore.store_path(cfg))
         self.contacts = contacts.ContactStore(contacts.path(cfg.root))
         self.posts = posts.PostStore(posts.path(cfg.root))
+        self.h1b = h1b.H1BStore(h1b.path(cfg.root))
+        self.downloads = Path.home() / "Downloads"  # tests: a temporary folder
         self.launch_agents: Path | None = None  # tests: a temporary folder
         self.launchctl: daily.Runner = daily._launchctl
         self.claude_desktop: Path | None = None  # tests: Claude Desktop's settings file
@@ -297,6 +300,7 @@ class Board:
         self.listings.close()
         self.contacts.close()
         self.posts.close()
+        self.h1b.close()
 
     # --- routes --------------------------------------------------------------------------
 
@@ -341,6 +345,10 @@ class Board:
                     return self.posts_state()
                 case "POST", ["posts", post_id, "add"]:
                     return self.post_add(self._post_id(post_id))
+                case "GET", ["h1b"]:
+                    return self.h1b_state()
+                case "POST", ["h1b", "import"]:
+                    return self.h1b_import()
                 case "GET", ["outreach"]:
                     return {"log": self.contacts.outreach()}
                 case "POST", ["jobs", job_id, "outreach", "draft"]:
@@ -666,20 +674,34 @@ class Board:
             limit = max(1, min(100, int(body.get("limit") or 50)))
         except (TypeError, ValueError) as exc:
             raise HttpError(HTTPStatus.BAD_REQUEST, "offset and limit must be numbers") from exc
-        people = self.contacts.at(self.listings.company_names()) if self.has_contacts() else {}
+        names = self.listings.company_names()
+        people = self.contacts.at(names) if self.has_contacts() else {}
+        filed = self.h1b.matches(names) if self.h1b.has_data() else {}
         got = self.listings.search(
-            filters, on_board=on_board, offset=offset, limit=limit, known=people.keys()
-        )
+            filters, on_board=on_board, offset=offset, limit=limit, known=people.keys(),
+            filed=filed.keys(),
+        )  # fmt: skip
         for item in got["items"]:
             _add_people(item, people)
+            if item["company"] in filed:
+                item["h1b"] = {
+                    "lca": filed[item["company"]][0],
+                    "new_ok": filed[item["company"]][1],
+                }
         got["has_contacts"] = bool(people) or self.has_contacts()
+        got["has_h1b"] = bool(filed)
         return got
 
     def detail(self, job: Job) -> dict[str, Any]:
         """A job for the drawer, with the people you know at its company and what you've
         sent them."""
         people = self.contacts.at([job.company or ""]).get(job.company or "", [])
+        h1b_ready = self.h1b.has_data()
         return detail(job, self.app) | {
+            "h1b": self.h1b.summary(job.company or "", job.title, h1b.state_of(job.location or ""))
+            if h1b_ready
+            else None,
+            "h1b_ready": h1b_ready,
             "people": people,
             "outreach": self.contacts.outreach(job_id=job.id, company=job.company or ""),
             "my_name": self._my_name(),
@@ -778,6 +800,35 @@ class Board:
             shortest=60,
             then=lambda job: self.posts.mark(post_id, "added", job.id),
         )
+
+    # --- H-1B records (h1b.py): files you download, imported here -------------------------
+
+    def h1b_state(self) -> dict[str, Any]:
+        return self.h1b.status() | {
+            "waiting": [f.name for f in h1b.downloads(self.downloads)],
+        }
+
+    def h1b_import(self) -> dict[str, Any]:
+        """Import the DOL and USCIS files in your Downloads folder (a big .xlsx takes minutes)."""
+        files = h1b.downloads(self.downloads)
+        if not files:
+            raise HttpError(
+                HTTPStatus.NOT_FOUND,
+                "No H-1B files in your Downloads folder. Download LCA_Disclosure_Data_FY....xlsx "
+                "from the Labor Department and the USCIS Employer Data Hub .csv first.",
+            )
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            store = h1b.H1BStore(h1b.path(self.cfg.root))  # its own connection: a long job
+            try:
+                for f in files:
+                    task.messages.append(f"Importing {f.name} (a big file takes a few minutes)...")
+                    task.messages.append(store.import_file(f, say=task.messages.append))
+            finally:
+                store.close()
+            return {"files": len(files)}
+
+        return self._start("Import H-1B records", work)
 
     def has_contacts(self) -> bool:
         return self.contacts.count()["with_company"] > 0

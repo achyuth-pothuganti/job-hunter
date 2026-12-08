@@ -1221,6 +1221,7 @@ class ListingStore:
         limit: int = 50,
         today: date | None = None,
         known: Iterable[str] = (),
+        filed: Iterable[str] = (),
     ) -> dict[str, Any]:
         """One page of listings matching f, the total, and how many each filter option
         would show (with the other filters applied). `known`: the companies (as written on
@@ -1239,6 +1240,11 @@ class ListingStore:
             c.execute("DELETE FROM temp.known_companies")
             c.executemany(
                 "INSERT OR IGNORE INTO temp.known_companies VALUES (?)", [(n,) for n in known]
+            )
+            c.execute("CREATE TEMP TABLE IF NOT EXISTS h1b_companies (name TEXT PRIMARY KEY)")
+            c.execute("DELETE FROM temp.h1b_companies")
+            c.executemany(
+                "INSERT OR IGNORE INTO temp.h1b_companies VALUES (?)", [(n,) for n in filed]
             )
             # Close the transaction those writes opened: left open, this connection would
             # keep reading an old snapshot and never see listings another process saved.
@@ -1333,6 +1339,7 @@ class ListingStore:
             ("hide_no_sponsor", _VISA_OK),
             ("sponsors", "visa LIKE '% sponsors %'"),
             ("know_someone", _KNOWN),
+            ("has_h1b", _FILED),
         ):
             where, args = without(name)
             out[name] = (
@@ -1606,6 +1613,7 @@ def _join(parts: Iterable[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
 
 
 _KNOWN = "company IN (SELECT name FROM temp.known_companies)"
+_FILED = "company IN (SELECT name FROM temp.h1b_companies)"
 _VISA_OK = " AND ".join(f"visa NOT LIKE '% {t} %'" for t in signals.VISA_BLOCKS)
 
 
@@ -1652,6 +1660,7 @@ class Filters:
     hide_no_sponsor: bool = False  # says no sponsorship, US citizens only or a clearance
     sponsors: bool = False  # says it sponsors visas
     know_someone: bool = False  # a company where one of your contacts works
+    has_h1b: bool = False  # the company filed H-1B LCAs or got approvals (h1b.py data)
     source: list[str] = field(default_factory=list)  # empty: every source
     company: str = ""
     hide_companies: list[str] = field(default_factory=list)
@@ -1683,6 +1692,7 @@ class Filters:
             hide_no_sponsor=bool(raw.get("hide_no_sponsor")),
             sponsors=bool(raw.get("sponsors")),
             know_someone=bool(raw.get("know_someone")),
+            has_h1b=bool(raw.get("has_h1b")),
             source=words(raw.get("source")),
             company=str(raw.get("company") or "")[:100],
             hide_companies=words(raw.get("hide_companies")),
@@ -1738,6 +1748,8 @@ class Filters:
             out["sponsors"] = ("visa LIKE '% sponsors %'", [])
         if self.know_someone:
             out["know_someone"] = (_KNOWN, [])
+        if self.has_h1b:
+            out["has_h1b"] = (_FILED, [])
         if self.source:
             out["source"] = (f"source IN ({','.join('?' * len(self.source))})", self.source)
         if self.company.strip():
