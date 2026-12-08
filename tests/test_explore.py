@@ -442,3 +442,16 @@ def test_us_places_count_as_open_to_us() -> None:
         assert explore.open_to_us(place), place
     for place in ("Germany", "Toronto, ON", "London, United Kingdom", "Berlin, Berlin"):
         assert not explore.open_to_us(place), place
+
+
+def test_summary_counts_every_new_company() -> None:
+    report = explore.RefreshReport(
+        new=1, discovered=["Zoox (Lever)", "Wayve (Ashby)"],
+        from_crawl={"paylocity": 8, "ashby": 7, "greenhouse": 0},
+    )  # fmt: skip
+    text = report.text()
+    assert "found 17 new company career page(s): Zoox (Lever), Wayve (Ashby), " in text
+    assert "8 from Common Crawl (paylocity), 7 from Common Crawl (ashby)" in text
+    assert "greenhouse" not in text
+    many = explore.RefreshReport(discovered=[f"C{i}" for i in range(10)])
+    assert "found 10 new company career page(s): C0, " in many.text() and "2 more" in many.text()

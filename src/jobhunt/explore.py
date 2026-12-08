@@ -1618,7 +1618,8 @@ class RefreshReport:
     known: int = 0
     hidden: int = 0
     adzuna_calls: int = 0
-    discovered: list[str] = field(default_factory=list)
+    discovered: list[str] = field(default_factory=list)  # companies found by links or names
+    from_crawl: dict[str, int] = field(default_factory=dict)  # Common Crawl: system -> count
     portals_left: int = 0  # career pages not read this time (time budget): read first next time
     errors: list[str] = field(default_factory=list)
 
@@ -1634,10 +1635,13 @@ class RefreshReport:
             )
         if self.adzuna_calls:
             parts.append(f"{self.adzuna_calls} Adzuna call(s) used")
-        if self.discovered:
-            names = ", ".join(self.discovered[:8])
-            more = f" and {len(self.discovered) - 8} more" if len(self.discovered) > 8 else ""
-            parts.append(f"found {len(self.discovered)} new company career page(s): {names}{more}")
+        total = len(self.discovered) + sum(self.from_crawl.values())
+        if total:
+            named = self.discovered[:8]
+            if len(self.discovered) > 8:
+                named.append(f"{len(self.discovered) - 8} more")
+            named += [f"{n} from Common Crawl ({p})" for p, n in self.from_crawl.items() if n]
+            parts.append(f"found {total} new company career page(s): {', '.join(named)}")
         if self.portals_left:
             parts.append(f"{self.portals_left} career page(s) left for the next refresh")
         return "; ".join(parts) + "."
@@ -1700,7 +1704,7 @@ def _find_more(
     if store.pending_seeds_count() and time.monotonic() < deadline:
         seeds = crawl.SeedReport()
         crawl.verify(store, discover.polite(fetch), seeds, limit=SEEDS_PER_REFRESH, say=say)
-        report.discovered += [f"{n} from Common Crawl ({p})" for p, n in seeds.found.items()]
+        report.from_crawl = {p: n for p, n in seeds.found.items() if n}
     return bool(found.found)
 
 
