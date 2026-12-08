@@ -339,3 +339,9 @@ a.btn.secondary { background: var(--accent-soft); color: var(--accent); }
 .co-tools input { flex: 1; }
 .co-row .chip.warn { margin-left: 6px; }
 p.warn { color: var(--warn); font-size: 13px; }
+
+/* People you know at a job's company */
+.person { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; }
+.person input { flex: 1; }
+.composer { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; padding: 10px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; }
+.composer textarea { width: 100%; font: inherit; }

@@ -37,6 +37,7 @@ from jobhunt import (
     explore,
     fill,
     mail,
+    outreach,
     resume,
     settings_file,
     signals,
@@ -303,7 +304,7 @@ class Board:
                 case "GET", ["state"]:
                     return self.state()
                 case "GET", ["jobs", job_id]:
-                    return detail(self._job(job_id), self.app)
+                    return self.detail(self._job(job_id))
                 case "POST", ["jobs", job_id, "status"]:
                     return self.set_status(self._job(job_id), body)
                 case "POST", ["jobs", job_id, "followup"]:
@@ -322,6 +323,18 @@ class Board:
                 case "POST", ["contacts", "forget"]:
                     self.contacts.forget()
                     return self.contacts_state()
+                case "GET", ["outreach"]:
+                    return {"log": self.contacts.outreach()}
+                case "POST", ["jobs", job_id, "outreach", "draft"]:
+                    return self.outreach_draft(self._job(job_id), body)
+                case "POST", ["outreach"]:
+                    return self.outreach_log(body)
+                case "POST", ["outreach", entry_id, "mark"]:
+                    return self.outreach_mark(entry_id, body)
+                case "POST", ["outreach", entry_id, "remove"]:
+                    if entry_id.isdigit():
+                        self.contacts.remove_entry(int(entry_id))
+                    return {"log": self.contacts.outreach()}
                 case "POST", ["daily", "run"]:
                     return self.daily_run()
                 case "POST", ["daily", "schedule"]:
@@ -445,7 +458,7 @@ class Board:
             updated = self.app.mark(job.id, status)
         except ApplyBlocked as exc:
             raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
-        return detail(updated, self.app)
+        return self.detail(updated)
 
     def add_note(self, job: Job, body: dict[str, Any]) -> dict[str, Any]:
         note = str(body.get("note", "")).strip()
@@ -453,7 +466,7 @@ class Board:
             raise HttpError(HTTPStatus.BAD_REQUEST, "The note is empty.")
         assert job.id is not None
         stamped = f"{datetime.now():%b %d}: {note[:2000]}"
-        return detail(self.app.mark(job.id, job.status, stamped), self.app)
+        return self.detail(self.app.mark(job.id, job.status, stamped))
 
     def follow_up(self, job: Job, body: dict[str, Any]) -> dict[str, Any]:
         """You followed up, or want to wait: {"action": "done"} or {"action": "snooze"}."""
@@ -465,7 +478,7 @@ class Board:
             updated = self.app.followed_up(job.id, snooze_days=3 if action == "snooze" else 0)
         except ValueError as exc:
             raise HttpError(HTTPStatus.CONFLICT, str(exc)) from exc
-        return detail(updated, self.app)
+        return self.detail(updated)
 
     # --- the morning run -----------------------------------------------------------------
 
@@ -644,11 +657,79 @@ class Board:
         got["has_contacts"] = bool(people) or self.has_contacts()
         return got
 
+    def detail(self, job: Job) -> dict[str, Any]:
+        """A job for the drawer, with the people you know at its company and what you've
+        sent them."""
+        people = self.contacts.at([job.company or ""]).get(job.company or "", [])
+        return detail(job, self.app) | {
+            "people": people,
+            "outreach": self.contacts.outreach(job_id=job.id, company=job.company or ""),
+            "my_name": self._my_name(),
+        }
+
+    def _my_name(self) -> str:
+        try:
+            return str(self.app.master.get("name") or "").strip().title()
+        except (FileNotFoundError, ValueError):
+            return ""
+
+    def outreach_draft(self, job: Job, body: dict[str, Any]) -> dict[str, Any]:
+        """A message to someone at this job's company, for you to edit and send yourself.
+        ai: Claude writes it from your resume and the posting; otherwise a plain one."""
+        person = {
+            "name": str(body.get("name") or "")[:120],
+            "position": str(body.get("position") or "")[:120],
+        }
+        if not person["name"].strip():
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Who is it for? Give their name.")
+        how, own = str(body.get("how") or ""), str(body.get("own") or "")
+        me = self._my_name()
+        if not body.get("ai"):
+            return outreach.plain(job, person, how=how, own=own, me=me) | {"note": ""}
+        try:
+            master = self.app.master
+        except (FileNotFoundError, ValueError) as exc:
+            raise HttpError(HTTPStatus.CONFLICT, "Add your resume first (jobhunt resume).") from exc
+        with self._lock:
+            try:
+                return outreach.draft(self.app.ask, job, person, master, how=how, own=own, me=me)
+            except LLMError as exc:
+                raise HttpError(HTTPStatus.BAD_GATEWAY, f"Claude couldn't draft it: {exc}") from exc
+
+    def outreach_log(self, body: dict[str, Any]) -> dict[str, Any]:
+        job_id = body.get("job_id")
+        try:
+            entry = self.contacts.log_sent(
+                str(body.get("name") or ""),
+                str(body.get("company") or ""),
+                url=str(body.get("url") or ""),
+                job_id=int(job_id) if str(job_id or "").isdigit() else None,
+                how=str(body.get("how") or ""),
+            )
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        return {"entry": entry, "log": self.contacts.outreach()}
+
+    def outreach_mark(self, entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        if not entry_id.isdigit():
+            raise HttpError(HTTPStatus.NOT_FOUND, "No such message.")
+        try:
+            entry = self.contacts.mark(int(entry_id), str(body.get("what") or ""))
+        except ValueError as exc:
+            raise HttpError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        except KeyError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, "No such message.") from exc
+        return {"entry": entry, "log": self.contacts.outreach()}
+
     def has_contacts(self) -> bool:
         return self.contacts.count()["with_company"] > 0
 
     def with_contacts(self, state: dict[str, Any]) -> dict[str, Any]:
         """Today's jobs, each with the people you know at its company."""
+        me = self._my_name()
+        state["people_due"] = [
+            e | {"draft": outreach.nudge(e, me)} for e in self.contacts.nudges_due()
+        ]
         lists = [state.get(k) or [] for k in ("follow_up", "ready", "almost", "tailor")]
         if self.has_contacts():
             people = self.contacts.at(i.get("company") or "" for items in lists for i in items)

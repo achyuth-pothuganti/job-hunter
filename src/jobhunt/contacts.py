@@ -3,7 +3,8 @@
 The list comes from files you get yourself: LinkedIn's own data download (Settings > Data
 privacy > Get a copy of your data > Connections, a Connections.csv). Job Hunter never logs in
 to LinkedIn and never looks anyone up. The contacts stay on this Mac in ~/JobHunt/contacts.db
-(readable only by you) and are never sent to Claude or anywhere else.
+(readable only by you) and are never sent anywhere; "Draft with Claude" (outreach.py) sends
+one person's position, never their name.
 
 Matching is by company name only: the company your contact listed on LinkedIn when you
 downloaded the file, compared with the listing's company the way discovery compares names
@@ -21,7 +22,7 @@ import threading
 import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ from jobhunt import discover
 # day may leave out Company and Position, which matching needs.
 EXPORT_CHANGE = "2026-12-20"
 MAX_SHOWN = 3  # names shown on a card
+NUDGE_AFTER = 7  # days without a reply before Today suggests one follow-up (then it stops)
+OUTREACH_MARKS = ("nudged", "replied", "closed")
 
 
 @dataclass(slots=True)
@@ -146,6 +149,19 @@ class ContactStore:
                 contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
                 PRIMARY KEY (key, contact_id)
             );
+            -- The messages you sent (yourself) to people, so Today can suggest one nudge.
+            CREATE TABLE IF NOT EXISTS outreach (
+                id      INTEGER PRIMARY KEY,
+                name    TEXT NOT NULL,
+                company TEXT NOT NULL DEFAULT '',
+                url     TEXT NOT NULL DEFAULT '',
+                job_id  INTEGER,
+                how     TEXT NOT NULL DEFAULT '',  -- how you know them
+                sent    TEXT NOT NULL,
+                nudged  TEXT NOT NULL DEFAULT '',
+                replied TEXT NOT NULL DEFAULT '',
+                closed  TEXT NOT NULL DEFAULT ''
+            );
             """
         )
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -200,6 +216,78 @@ class ContactStore:
         with self._lock, self._conn as c:
             c.execute("DELETE FROM company_keys")
             c.execute("DELETE FROM contacts")
+
+    # --- the outreach log -------------------------------------------------------------
+
+    def log_sent(
+        self,
+        name: str,
+        company: str = "",
+        *,
+        url: str = "",
+        job_id: int | None = None,
+        how: str = "",
+        day: str | None = None,
+    ) -> dict[str, Any]:
+        """You sent someone a message (Job Hunter never sends anything)."""
+        name = " ".join(name.split())[:120]
+        if not name:
+            raise ValueError("Whose message was it? Give their name.")
+        with self._lock, self._conn as c:
+            cur = c.execute(
+                "INSERT INTO outreach (name, company, url, job_id, how, sent) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (name, " ".join(company.split())[:120], url.strip()[:300], job_id,
+                 " ".join(how.split())[:200], day or date.today().isoformat()),
+            )  # fmt: skip
+            row = c.execute("SELECT * FROM outreach WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+    def mark(self, entry_id: int, what: str, day: str | None = None) -> dict[str, Any]:
+        """nudged (you followed up once), replied, or closed (stop reminding me)."""
+        if what not in OUTREACH_MARKS:
+            raise ValueError(f"Mark it as one of: {', '.join(OUTREACH_MARKS)}.")
+        with self._lock, self._conn as c:
+            c.execute(
+                f"UPDATE outreach SET {what} = ? WHERE id = ?",
+                (day or date.today().isoformat(), entry_id),
+            )
+            row = c.execute("SELECT * FROM outreach WHERE id = ?", (entry_id,)).fetchone()
+        if row is None:
+            raise KeyError(entry_id)
+        return dict(row)
+
+    def remove_entry(self, entry_id: int) -> None:
+        with self._lock, self._conn as c:
+            c.execute("DELETE FROM outreach WHERE id = ?", (entry_id,))
+
+    def outreach(self, *, job_id: int | None = None, company: str = "") -> list[dict[str, Any]]:
+        """The log, newest first: everything, or for one job and its company."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM outreach ORDER BY sent DESC, id DESC"
+            ).fetchall()
+        out = [dict(r) for r in rows]
+        if job_id is None and not company:
+            return out
+        want = keys(company)
+        return [
+            r for r in out
+            if (job_id is not None and r["job_id"] == job_id) or (want & keys(r["company"]))
+        ]  # fmt: skip
+
+    def nudges_due(self, today: date | None = None) -> list[dict[str, Any]]:
+        """Messages with no reply after NUDGE_AFTER days and no follow-up yet: one nudge,
+        then Job Hunter stops reminding you."""
+        today = today or date.today()
+        before = (today - timedelta(days=NUDGE_AFTER)).isoformat()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM outreach WHERE sent <= ? AND nudged = '' AND replied = '' "
+                "AND closed = '' ORDER BY sent",
+                (before,),
+            ).fetchall()
+        return [dict(r) | {"days": (today - date.fromisoformat(r["sent"][:10])).days} for r in rows]
 
     def at(self, companies: Iterable[str]) -> dict[str, list[dict[str, str]]]:
         """For each company name given (as written on listings or jobs): the people you know

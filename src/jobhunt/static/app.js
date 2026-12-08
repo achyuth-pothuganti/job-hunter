@@ -264,6 +264,78 @@ async function select(id) {
   renderBoard();
 }
 
+// --- People you know at this job's company: a short message you edit and send yourself ----
+const OUTREACH_STATE = (e) => e.replied ? `replied ${shortDay(e.replied)}` : e.closed ? "closed" : e.nudged ? `followed up ${shortDay(e.nudged)}` : `sent ${shortDay(e.sent)}`;
+
+function peopleSection(d) {
+  const people = d.people || [];
+  const log = d.outreach || [];
+  const out = h("div", {});
+  const reload = async () => { const nd = await attempt(() => api(`jobs/${d.id}`)); if (nd) renderDrawer(nd); };
+  const mark = async (e, what) => { if (await attempt(() => api(`outreach/${e.id}/mark`, { what }))) reload(); };
+
+  const composer = (person) => {
+    const how = h("input", { type: "text", placeholder: "How you know them (e.g. classmate at Georgia State)", "aria-label": "How you know them" });
+    const own = h("input", { type: "text", placeholder: "One sentence in your own words (why this team)", "aria-label": "In your own words" });
+    const text = h("textarea", { rows: 9, "aria-label": "Draft message", placeholder: "The draft appears here. Edit it before you send it." });
+    const note = h("div", { class: "muted" });
+    const write = async (ai, btn) => {
+      btn.disabled = true;
+      const r = await attempt(() => api(`jobs/${d.id}/outreach/draft`, { name: person.name, position: person.position || "", how: how.value, own: own.value, ai }));
+      btn.disabled = false;
+      if (!r) return;
+      text.value = r.body;
+      note.textContent = r.note || "Check every word: it's your message. Job Hunter never sends it.";
+    };
+    const plainBtn = h("button", { class: "secondary small", text: "Write a draft" });
+    plainBtn.onclick = () => write(false, plainBtn);
+    const aiBtn = h("button", { class: "ghost small", title: "About 100 words, from your resume and this posting only. Claude sees their position and what you typed, never their name.", text: "Draft with Claude" });
+    aiBtn.onclick = () => write(true, aiBtn);
+    const sent = async () => {
+      const r = await attempt(() => api("outreach", { name: person.name, company: d.company || person.company || "", url: person.url || "", job_id: d.id, how: how.value }));
+      if (r) { toast(`Logged. Today reminds you once if ${person.name.split(" ")[0]} hasn't replied in a week.`); reload(); }
+    };
+    return h("div", { class: "composer" }, how, own,
+      h("div", { class: "t-btns" }, plainBtn, aiBtn),
+      text, note,
+      h("div", { class: "t-btns" },
+        h("button", { class: "ghost small", onclick: () => text.value && copyText(text.value), text: "Copy" }),
+        person.url && h("a", { class: "btn ghost small", href: person.url, target: "_blank", rel: "noopener noreferrer", text: "Their LinkedIn ↗" }),
+        h("button", { class: "ghost small", onclick: sent, text: "I sent it" })));
+  };
+
+  const open = (row, person) => {
+    const next = row.nextSibling;
+    if (next && next.classList && next.classList.contains("composer")) { next.remove(); return; }
+    row.after(composer(person));
+  };
+  const rows = people.map((p) => {
+    const row = h("div", { class: "person" },
+      h("span", {}, h("b", { text: p.name }), p.position ? h("span", { class: "muted", text: ` · ${p.position}` }) : null),
+      h("button", { class: "ghost small", text: "Message…" }));
+    row.lastChild.onclick = () => open(row, p);
+    return row;
+  });
+  const other = h("input", { type: "text", placeholder: "Someone else (their name)", "aria-label": "Someone else" });
+  const otherRow = h("div", { class: "person" }, other, h("button", { class: "ghost small", text: "Message…" }));
+  otherRow.lastChild.onclick = () => { if (other.value.trim()) open(otherRow, { name: other.value.trim() }); };
+
+  const logRows = log.map((e) => h("div", { class: "person" },
+    h("span", {}, h("b", { text: e.name }), h("span", { class: "muted", text: ` · ${OUTREACH_STATE(e)}${e.company && e.company !== d.company ? ` · ${e.company}` : ""}` })),
+    !e.replied && !e.closed && h("span", { class: "t-btns" },
+      h("button", { class: "ghost small", onclick: () => mark(e, "replied"), text: "They replied" }),
+      !e.nudged && h("button", { class: "ghost small", onclick: () => mark(e, "nudged"), text: "I followed up" }),
+      h("button", { class: "ghost small", onclick: () => mark(e, "closed"), text: "Stop" }))));
+
+  out.append(
+    h("p", { class: "muted", text: people.length
+      ? "From your LinkedIn connections, by the company they listed. Ask for advice or a short chat first, not a referral. Job Hunter never sends anything."
+      : "Nobody from your connections here (import them in Settings → Connections). Someone else you know works there? Type their name." }),
+    ...rows, otherRow);
+  if (logRows.length) out.append(h("h4", { text: "What you've sent" }), ...logRows);
+  return section(people.length ? `People you know here (${people.length})` : "People", out);
+}
+
 function closeDrawer() {
   state.selected = null;
   $("drawer").hidden = true;
@@ -383,7 +455,8 @@ function renderDrawer(d) {
     h("button", { class: "ghost small", disabled: busy, onclick: () => runTask(`jobs/${d.id}/score`), text: "Re-score against my current resume" }),
   );
 
-  $("drawer").replaceChildren(head, h("div", { class: "d-body" }, scores, keywords, checks, contact, notes, texts));
+  const people = peopleSection(d);
+  $("drawer").replaceChildren(head, h("div", { class: "d-body" }, scores, keywords, people, checks, contact, notes, texts));
   $("drawer").hidden = false;
   $("scrim").hidden = false;
 }
@@ -1023,6 +1096,19 @@ function renderToday() {
       h("button", { class: "ghost small", onclick: () => setStatus(i.id, "replied"), text: "They replied" }),
       h("button", { class: "ghost small", onclick: () => followUp(i.id, "snooze"), text: "Wait 3 days" }))));
 
+  const peopleDue = (d.people_due || []).map((e) => {
+    const done = async (what) => { if (await attempt(() => api(`outreach/${e.id}/mark`, { what }))) loadToday(); };
+    return h("div", { class: "t-row" },
+      h("div", { class: "t-main" },
+        e.job_id ? h("button", { class: "linkish", onclick: () => select(e.job_id), text: e.name }) : h("b", { text: e.name }),
+        h("div", { class: "sub", text: [e.company, `messaged ${e.days} days ago, no reply`].filter(Boolean).join(" · ") })),
+      h("div", { class: "t-btns" },
+        h("button", { class: "secondary small", onclick: () => copyText(e.draft), title: "One short nudge; after this, Job Hunter stops reminding you", text: "Copy a nudge" }),
+        h("button", { class: "ghost small", onclick: () => done("nudged"), text: "I followed up" }),
+        h("button", { class: "ghost small", onclick: () => done("replied"), text: "They replied" }),
+        h("button", { class: "ghost small", onclick: () => done("closed"), text: "Stop" })));
+  });
+
   const ready = d.ready.map((i) => h("div", { class: "t-row" },
     jobLine(i),
     h("div", { class: "t-btns" },
@@ -1075,6 +1161,7 @@ function renderToday() {
     h("div", { class: "t-top" }, morning, stats),
     suggestions.length > 0 && tSection("Suggested updates", "from your email: nothing changes until you accept", suggestions.length, suggestions.length, suggestions, ""),
     tSection("Follow up", "no answer 5 working days after you applied", d.counts.follow_up, d.follow_up.length, follow, "No follow-ups due."),
+    peopleDue.length > 0 && tSection("Nudge once", `no reply a week after you messaged them; one nudge, then let it go`, peopleDue.length, peopleDue.length, peopleDue, ""),
     tSection("Apply now", `meet your ${d.min_ats}% rule, newest postings first: contract roles fill fast`, d.counts.ready, d.ready.length, ready, "Nothing ready. Check the jobs below."),
     tSection("Almost there", `within 10 points of ${d.min_ats}%`, d.counts.almost, d.almost.length, almost, "None."),
     tSection("Good fits, not tailored yet", "", d.counts.tailor, d.tailor.length, tailor, "None."),

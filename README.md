@@ -342,6 +342,18 @@ hasn't confirmed) that downloads requested from 20 December 2026 may leave out c
 position: download yours before then. A later file without companies still loads and keeps
 the companies you imported before.
 
+**Messages to people you know.** A job's details show **People you know here** (or type
+someone else's name). **Message…** asks how you know them and for one sentence in your own
+words, then **Write a draft** (plain, no AI) or **Draft with Claude** (about 100 words from
+your resume and the posting only: no invented experience or shared history, your sentence
+kept word for word; Claude sees the person's position and what you typed, never their
+name). The first message asks for advice or a 15-minute chat, not a referral. You edit it,
+**Copy** it into LinkedIn or your mail app and send it yourself; Job Hunter never sends
+anything or guesses email addresses. Click **I sent it** to log it (in `contacts.db`; *Forget
+contacts* keeps this log). If they haven't replied a week later, Today's **Nudge once**
+offers one short follow-up; after that it stops reminding you. *They replied* and *Stop*
+end it.
+
 ### Gmail (read-only job sync)
 
 Settings → *Connections* → Gmail: your address and a Google **app password**
