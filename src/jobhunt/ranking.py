@@ -1,7 +1,7 @@
 """What Explore knows about each listing, worked out once when it is saved (no AI):
 
 - workplace: remote, hybrid or on-site (or not stated);
-- job types: contract, full-time, C2C, W2, contract-to-hire, part-time, internship;
+- job types: contract, full-time, C2C, W2, contract-to-hire, part-time, internship, new grad;
 - experience level: junior, mid, senior or lead, from the title, then "N+ years";
 - yearly pay, for sorting by pay;
 - match: how much of your resume the listing mentions, 0-100.
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 WORKPLACES = ("remote", "hybrid", "onsite")
-KINDS = ("contract", "fulltime", "c2c", "w2", "c2h", "parttime", "internship")
+KINDS = ("contract", "fulltime", "c2c", "w2", "c2h", "parttime", "internship", "newgrad")
 LEVELS = ("junior", "mid", "senior", "lead")
 
 _HYBRID = re.compile(r"\bhybrid\b", re.I)
@@ -50,6 +50,10 @@ KIND_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("fulltime", re.compile(r"\b(full[\s-]?time|permanent|fte|direct hire)\b", re.I)),
     ("parttime", re.compile(r"\bpart[\s-]?time\b", re.I)),
     ("internship", re.compile(r"\b(intern|internship|co-op)\b", re.I)),
+    ("newgrad", re.compile(
+        r"\b(new[\s-]?grad(uate)?s?|recent (college )?grad(uate)?s?|university grad(uate)?s?|"
+        r"early[\s-]career|entry[\s-]level|graduate (program|programme|engineer|developer|"
+        r"scheme|role)|class of 20\d\d)\b", re.I)),
 ]  # fmt: skip
 
 

@@ -92,7 +92,8 @@ Interviewing → Offer** (and Closed). Drag a card to change its status. Click o
 ### Explore (many listings, you filter)
 
 Click **Explore** at the top. **Refresh listings** pulls listings for your search terms from
-Himalayas, Jobicy, Remote OK, Remotive, Dice, Indeed and company career pages (a few
+Himalayas, Jobicy, Remote OK, Remotive, Dice, Indeed, the internship and new-grad lists
+(below) and company career pages (a few
 minutes, no AI, kept in `~/JobHunt/explore.db` for 21 days). Untick **Indeed** to skip it;
 tick **Include LinkedIn (slower, may be rate-limited)** to add LinkedIn to that one refresh
 (see Limits). When Indeed gives the company's own apply link, it becomes the job's apply
@@ -103,7 +104,7 @@ time, so it stays quick with tens of thousands of listings.
 - **Search** (title, company, location and the full text) updates as you type.
 - **Filters**, each with how many listings it would show: location and open to US;
   workplace (remote, hybrid, on-site); job type (contract, full-time, C2C, W2,
-  contract-to-hire); experience (junior, mid, senior, lead, from the title or "N+ years");
+  contract-to-hire, internship, new grad); internship term (Summer 2027...); experience (junior, mid, senior, lead, from the title or "N+ years");
   posted within; pay listed; software roles; hide your excluded titles/companies; hide jobs
   on your board; hide staffing agencies; hide likely ghost jobs; hide jobs that won't
   sponsor a visa; says it sponsors visas; source; company (the busiest ones are one click away); companies to hide.
@@ -138,6 +139,18 @@ time, so it stays quick with tens of thousands of listings.
   (some Workday and Paylocity lists) can't be checked until its text is read, and the
   application form may still ask. A chip is a reason to look, not a verdict. Today shows the
   first three on jobs you have added.
+
+- **Internship & new-grad lists**: the lists students already use, which SimplifyJobs keeps
+  on GitHub (about 5,000 internships and 3,000 new-grad jobs, each linking to the
+  employer's own posting). Each refresh reads them on this Mac and keeps only the facts
+  (company, title, places, date posted, terms, the link); nothing from them is put in this
+  repository. Pick the source, **Internship** or **New grad** under job type, or a term
+  such as **Summer 2027**. The lists' sponsorship field is almost always "unknown", so only
+  their "does not offer sponsorship" and "U.S. citizenship required" are used (they feed
+  **Hide jobs that won't sponsor a visa**). Links to hiring systems in them
+  (Greenhouse, Lever, Workday...) are new career pages to watch, up to 60 a refresh, like
+  any link Explore finds. **New grad** also marks titles such as "New Grad",
+  "Entry-level", "Early Career" and "Graduate Program" from every source.
 
 Tick jobs and **Add selected** (or **Add** on one): only then is each job read in full and
 scored by Claude, and it appears on your board.

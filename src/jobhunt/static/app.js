@@ -923,13 +923,13 @@ for (const id of ["q", "f-remote", "f-contract", "f-closed"]) $(id).addEventList
 // --- Explore: many listings, you filter, nothing is scored until you add -------------
 const ex = {
   meta: null, items: [], total: 0, facets: null, seq: 0, loading: false,
-  sel: { workplace: new Set(), kind: new Set(), level: new Set(), source: new Set() },
+  sel: { workplace: new Set(), kind: new Set(), level: new Set(), term: new Set(), source: new Set() },
   days: 0, company: "", picked: new Set(), open: new Set(),
 };
 const DAY_CHOICES = [[0, "Any time"], [1, "24 h"], [3, "3 days"], [7, "7 days"], [14, "14 days"]];
 const OPTION_LABELS = {
   workplace: { remote: "Remote", hybrid: "Hybrid", onsite: "On-site", none: "Not stated" },
-  kind: { contract: "Contract", fulltime: "Full-time", c2c: "C2C", w2: "W2", c2h: "Contract-to-hire", parttime: "Part-time", internship: "Internship" },
+  kind: { contract: "Contract", fulltime: "Full-time", c2c: "C2C", w2: "W2", c2h: "Contract-to-hire", parttime: "Part-time", internship: "Internship", newgrad: "New grad" },
   level: { junior: "Junior", mid: "Mid", senior: "Senior", lead: "Lead / principal", none: "Not stated" },
 };
 
@@ -1147,7 +1147,7 @@ function filterBody() {
   const list = (name) => [...ex.sel[name]];
   return {
     q: $("ex-q").value, location: $("ex-loc").value, us: $("ex-us").checked,
-    workplace: list("workplace"), kind: list("kind"), level: list("level"), source: list("source"),
+    workplace: list("workplace"), kind: list("kind"), level: list("level"), term: list("term"), source: list("source"),
     days: ex.days, pay: $("ex-pay").checked, software: $("ex-soft").checked,
     hide_excluded: $("ex-rules").checked, hide_board: $("ex-hide-board").checked,
     hide_agency: $("ex-hide-agency").checked, hide_ghost: $("ex-hide-ghost").checked,
@@ -1215,6 +1215,8 @@ function renderExploreSide() {
   optionBoxes($("ex-workplace"), "workplace", OPTION_LABELS.workplace, f.workplace);
   optionBoxes($("ex-kind"), "kind", OPTION_LABELS.kind, f.kind);
   optionBoxes($("ex-level"), "level", OPTION_LABELS.level, f.level);
+  const termLabels = Object.fromEntries(Object.keys(f.term || {}).map((t) => [t, t.replace(/^(\w)(\w*)-(\d+)$/, (_, a, b, y) => `${a.toUpperCase()}${b} ${y}`)]));
+  optionBoxes($("ex-term"), "term", termLabels, f.term || {});
   const sourceLabels = Object.fromEntries(Object.keys({ ...d.sources, ...f.source }).map((k) => [k, d.sources[k] || k]));
   optionBoxes($("ex-sources"), "source", sourceLabels, f.source);
   $("ex-days").replaceChildren(...DAY_CHOICES.map(([n, label]) => h("button", {
@@ -1258,6 +1260,7 @@ function exploreRow(l) {
         l.match !== null && l.match !== undefined && h("span", { class: "chip match", title: "How much of your resume's skills and title words this listing mentions (no AI)", text: `${l.match}% match` }),
         where && l.workplace && h("span", { class: `chip${l.workplace === "remote" ? " on" : ""}`, text: where }),
         ...(l.kinds || []).map((k) => h("span", { class: `chip${k === "contract" ? " on" : ""}`, text: OPTION_LABELS.kind[k] || k })),
+        ...(l.terms || []).map((t) => h("span", { class: "chip", text: t.replace(/^(\w)(\w*)-(\d+)$/, (_, a, b, y) => `${a.toUpperCase()}${b} ${y}`) })),
         l.level && h("span", { class: "chip", text: OPTION_LABELS.level[l.level] }),
         l.salary && h("span", { class: "chip", text: l.salary }),
         l.search && h("span", { class: "chip", text: `search: ${l.search}` }),

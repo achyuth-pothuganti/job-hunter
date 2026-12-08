@@ -51,6 +51,7 @@ SOURCES = {
     "portals": "Company career pages",
     "adzuna": "Adzuna",
     "alerts": "Job alert emails",
+    "students": "Internship & new-grad lists",
     "sent": "Your saved searches",
 }
 # Titles that look like software roles: a filter you can tick on the page.
@@ -117,6 +118,7 @@ class Listing:
     evergreen: bool = False  # "Talent Pool", "General Application"...
     visa: str = " "  # what the posting says about visas: " no-sponsor clearance " (signals)
     visa_note: str = ""  # the words it says it in
+    terms: str = " "  # internship terms, space separated with spaces around: " summer-2027 "
     found: str = ""
     seen: str = ""
 
@@ -158,7 +160,26 @@ def _finish(item: Listing) -> Listing:
     ).items():
         setattr(item, key, value)
     item.evergreen = signals.evergreen(item.title)
+    item.terms = _terms(item.job_type, item.title)
     return item
+
+
+_TERM = re.compile(r"\b(spring|summer|fall|autumn|winter)\s*'?(20\d\d|\d\d)\b", re.I)
+
+
+def _terms(job_type: str, title: str) -> str:
+    """Internship terms the listing names ("Summer 2027" -> " summer-2027 ")."""
+    found = []
+    for season, year in _TERM.findall(f"{job_type} {title}"):
+        name = "fall" if season.lower() == "autumn" else season.lower()
+        found.append(f"{name}-{year if len(year) == 4 else '20' + year}")
+    return f" {' '.join(dict.fromkeys(found))} " if found else " "
+
+
+def term_choices(today: date) -> list[str]:
+    """The terms Explore offers: this year's and next year's."""
+    return [f"{s}-{y}" for y in (today.year, today.year + 1)
+            for s in ("spring", "summer", "fall", "winter")]  # fmt: skip
 
 
 def _plain(text: str) -> str:
@@ -546,12 +567,68 @@ def jobspy_listings(
     return out
 
 
+# Students' lists: the internship and new-grad lists students already use, which SimplifyJobs
+# keeps on GitHub (each entry links to the employer's own posting). They are read on your Mac
+# on each refresh; only the facts are kept (company, title, places, dates, the link) and
+# nothing from them is put in this repository. Their sponsorship field is nearly always
+# "Other" (unknown), so only "does not sponsor" and "citizens only" are used.
+STUDENT_LISTS = (
+    ("internship", "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/"
+                   ".github/scripts/listings.json"),
+    ("new grad", "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/"
+                 ".github/scripts/listings.json"),
+)  # fmt: skip
+STUDENT_LIST_PAGE = "https://github.com/SimplifyJobs"
+_LIST_SAYS = {
+    "does not offer sponsorship": "The list says this job does not offer visa sponsorship.",
+    "u.s. citizenship is required": "The list says U.S. citizenship is required.",
+}
+
+
+def student_lists(cfg: Config, fetch: Fetch) -> list[Listing]:
+    out: list[Listing] = []
+    for kind, url in STUDENT_LISTS:
+        data = json.loads(fetch(url))
+        if not isinstance(data, list):
+            raise ValueError("the list isn't in the expected form")
+        for j in data:
+            if not isinstance(j, dict) or not j.get("active") or not j.get("is_visible", True):
+                continue
+            places = [str(x) for x in j.get("locations") or [] if x]
+            terms = [str(t) for t in j.get("terms") or [] if t and str(t) != "N/A"]
+            degrees = [str(d) for d in j.get("degrees") or [] if d]
+            what = "Internship" if kind == "internship" else "New grad"
+            notes = [
+                f"From the {kind} list SimplifyJobs keeps on GitHub"
+                + (f" ({j['category']})." if j.get("category") else "."),
+                f"Terms: {', '.join(terms)}." if terms else "",
+                f"Degrees: {', '.join(degrees)}." if degrees else "",
+                _LIST_SAYS.get(str(j.get("sponsorship") or "").strip().lower(), ""),
+            ]
+            out.append(
+                Listing(
+                    url=str(j.get("url") or "").strip(),
+                    source="students",
+                    title=str(j.get("title") or ""),
+                    company=str(j.get("company_name") or ""),
+                    location=", ".join(places[:4])
+                    + (f" and {len(places) - 4} more" if len(places) > 4 else ""),
+                    job_type=", ".join([what, *terms]),
+                    posted=_day(j.get("date_posted")),
+                    description=" ".join(n for n in notes if n),
+                    search=f"{what} list",
+                )
+            )
+    return out
+
+
 FREE: dict[str, Callable[[Config, Fetch], list[Listing]]] = {
     "himalayas": himalayas,
     "jobicy": jobicy,
     "remoteok": remoteok,
     "remotive": remotive,
     "dice": dice,
+    "students": student_lists,
 }
 
 
@@ -799,7 +876,7 @@ COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
     "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
     "software", "excluded", "workplace", "kinds", "level", "pay_value", "match", "apply_url",
-    "agency", "reposted", "evergreen", "visa", "visa_note",
+    "agency", "reposted", "evergreen", "visa", "visa_note", "terms",
 )  # fmt: skip
 NEW_LISTING_COLUMNS = (
     ("software", "INTEGER NOT NULL DEFAULT 1"),
@@ -815,6 +892,7 @@ NEW_LISTING_COLUMNS = (
     ("evergreen", "INTEGER NOT NULL DEFAULT 0"),
     ("visa", "TEXT NOT NULL DEFAULT ' '"),
     ("visa_note", "TEXT NOT NULL DEFAULT ''"),
+    ("terms", "TEXT NOT NULL DEFAULT ' '"),
 )
 SEARCH_SCHEMA = """
 CREATE INDEX IF NOT EXISTS listings_age ON listings (COALESCE(NULLIF(posted, ''), found));
@@ -842,7 +920,7 @@ CREATE TRIGGER IF NOT EXISTS listings_fts_au AFTER UPDATE OF title, company, loc
     VALUES (new.id, new.title, new.company, new.location, new.description);
 END;
 """
-SEARCH_VERSION = "4"  # bump to work out the search columns again for stored listings
+SEARCH_VERSION = "5"  # bump to work out the search columns again for stored listings
 
 
 class ListingStore:
@@ -898,6 +976,13 @@ class ListingStore:
             c.executemany(
                 "UPDATE listings SET evergreen = ? WHERE id = ?",
                 [(int(signals.evergreen(r["title"])), r["id"]) for r in more],
+            )
+            c.executemany(
+                "UPDATE listings SET terms = ? WHERE id = ?",
+                [
+                    (_terms(r["job_type"], r["title"]), r["id"])
+                    for r in c.execute("SELECT id, title, job_type FROM listings").fetchall()
+                ],
             )
             texts = c.execute("SELECT id, title, description FROM listings").fetchall()
             c.executemany(
@@ -1167,7 +1252,7 @@ class ListingStore:
                 "SELECT id, url, source, title, company, location, remote, contract, us_ok, "
                 "software, excluded, workplace, kinds, level, match, job_type, salary, posted, "
                 "found, search, length(description) AS text_len, agency, reposted, evergreen, "
-                "visa, visa_note, "
+                "visa, visa_note, terms, "
                 "(COALESCE(NULLIF(posted, ''), found) < ? OR found < ?) AS old, "
                 f"COALESCE(NULLIF(posted, ''), found) AS age FROM listings WHERE {where} "
                 f"ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1180,6 +1265,7 @@ class ListingStore:
             item.pop("age")
             item["kinds"] = item["kinds"].split()
             item["visa"] = item["visa"].split()
+            item["terms"] = item["terms"].split()
             item["job_id"] = on_board.get(item["url"])
             item["ghost"] = [
                 name
@@ -1222,6 +1308,11 @@ class ListingStore:
         sums = ", ".join(f"SUM(kinds LIKE '% {k} %')" for k in ranking.KINDS)
         counts = c.execute(f"SELECT {sums} FROM listings WHERE {where}", args).fetchone()
         out["kind"] = {k: counts[i] or 0 for i, k in enumerate(ranking.KINDS)}
+        where, args = without("term")
+        terms = term_choices(today)
+        sums = ", ".join(f"SUM(terms LIKE '% {t} %')" for t in terms)
+        counts = c.execute(f"SELECT {sums} FROM listings WHERE {where}", args).fetchone()
+        out["term"] = {t: counts[i] or 0 for i, t in enumerate(terms)}
         where, args = without("days")
         days = [1, 3, 7, 14]
         since = [(today - timedelta(days=d)).isoformat() for d in days]
@@ -1547,6 +1638,7 @@ class Filters:
     workplace: list[str] = field(default_factory=list)
     kind: list[str] = field(default_factory=list)
     level: list[str] = field(default_factory=list)
+    term: list[str] = field(default_factory=list)  # internship terms: "summer-2027"
     days: int = 0
     pay: bool = False
     software: bool = False
@@ -1577,6 +1669,7 @@ class Filters:
             workplace=words(raw.get("workplace"), (*ranking.WORKPLACES, "none")),
             kind=words(raw.get("kind"), ranking.KINDS),
             level=words(raw.get("level"), (*ranking.LEVELS, "none")),
+            term=[t for t in words(raw.get("term")) if _TERM_KEY.fullmatch(t)],
             days=int(raw.get("days") or 0) if str(raw.get("days") or "0").isdigit() else 0,
             pay=bool(raw.get("pay")),
             software=bool(raw.get("software")),
@@ -1613,6 +1706,9 @@ class Filters:
         if self.kind:
             out["kind"] = (" OR ".join("kinds LIKE ?" for _ in self.kind),
                            [f"% {k} %" for k in self.kind])  # fmt: skip
+        if self.term:
+            out["term"] = (" OR ".join("terms LIKE ?" for _ in self.term),
+                           [f"% {t} %" for t in self.term])  # fmt: skip
         if self.level:
             vals = ["" if v == "none" else v for v in self.level]
             out["level"] = (f"level IN ({','.join('?' * len(vals))})", vals)
@@ -1649,6 +1745,9 @@ class Filters:
                 [f"%{c}%" for c in self.hide_companies],
             )
         return out
+
+
+_TERM_KEY = re.compile(r"(spring|summer|fall|winter)-20\d\d")
 
 
 def your_resume(cfg: Config) -> dict[str, Any] | None:
