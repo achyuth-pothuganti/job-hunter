@@ -31,11 +31,14 @@ def _posted_days(job: Job, today: date) -> int | None:
 
 
 def _flags(job: Job, listings: explore.ListingStore | None, today: date) -> list[str]:
-    """Reposted, Old, Possibly evergreen: shown on the job wherever Today lists it."""
+    """Reposted, Old, Possibly evergreen, and what the posting says about visas (No
+    sponsorship, US citizens only, Clearance): shown wherever Today lists the job."""
     reposted = bool(listings and job.company and listings.history_flag(job.company, job.title))
-    return signals.ghost_flags(
+    ghost = signals.ghost_flags(
         title=job.title, posted=job.date_posted, found=job.found, reposted=reposted, today=today
     )
+    tags, _ = signals.visa(job.title, job.description or "")
+    return ghost + [signals.VISA_LABELS[t] for t in tags if t in signals.VISA_BLOCKS]
 
 
 def _item(

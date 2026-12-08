@@ -905,7 +905,7 @@ function jobLine(i, ...extra) {
       i.fit !== null && i.fit !== undefined && h("span", { class: "pill", text: `Fit ${i.fit}` }),
       i.salary && h("span", { class: "chip", text: i.salary }),
       i.posted_days !== null && i.posted_days !== undefined && h("span", { class: `chip${i.posted_days <= 2 ? " on" : ""}`, text: ago(i.posted_days) }),
-      ...(i.flags || []).map((g) => h("span", { class: "chip warn", title: `${GHOST_HINTS[g] || ""}. Check the posting is still open before you apply.`, text: g })),
+      ...(i.flags || []).map((g) => h("span", { class: "chip warn", title: GHOST_HINTS[g] ? `${GHOST_HINTS[g]}. Check the posting is still open before you apply.` : FLAG_HINTS[g] || "", text: g })),
       ...extra));
 }
 
@@ -1098,6 +1098,7 @@ function filterBody() {
     days: ex.days, pay: $("ex-pay").checked, software: $("ex-soft").checked,
     hide_excluded: $("ex-rules").checked, hide_board: $("ex-hide-board").checked,
     hide_agency: $("ex-hide-agency").checked, hide_ghost: $("ex-hide-ghost").checked,
+    hide_no_sponsor: $("ex-hide-nosponsor").checked, sponsors: $("ex-sponsors").checked,
     company: ex.company || $("ex-company").value, hide_companies: $("ex-hide-co").value,
     sort: $("ex-sort").value,
   };
@@ -1166,7 +1167,7 @@ function renderExploreSide() {
     class: ex.days === n ? "on" : "", text: `${label} · ${(f.days[String(n)] || 0).toLocaleString()}`,
     onclick: () => { ex.days = n; searchExplore(true); },
   })));
-  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
+  for (const k of ["us", "pay", "software", "hide_excluded", "hide_board", "hide_agency", "hide_ghost", "hide_no_sponsor", "sponsors"]) $(`n-${k}`).textContent = (f[k] || 0).toLocaleString();
   $("ex-top-co").replaceChildren(...f.company.map(([name, n]) => h("button", {
     class: ex.company === name ? "on" : "", text: `${name} · ${n}`,
     onclick: () => { ex.company = ex.company === name ? "" : name; $("ex-company").value = ""; searchExplore(true); },
@@ -1209,6 +1210,7 @@ function exploreRow(l) {
         l.excluded && h("span", { class: "chip warn", title: "Your excluded titles/companies in Settings", text: `excluded: ${l.excluded}` }),
         l.agency && h("span", { class: "chip", title: `Looks like a staffing agency: ${l.agency}`, text: "Agency" }),
         ...(l.ghost || []).map((g) => h("span", { class: "chip warn", title: GHOST_HINTS[g] || "", text: g })),
+        ...(l.visa || []).map((v) => h("span", { class: v === "sponsors" ? "chip good" : "chip warn", title: `${FLAG_HINTS[VISA_LABELS[v]]} The posting says: ${l.visa_note}`, text: VISA_LABELS[v] })),
       )),
     h("div", { class: "side" },
       h("span", { text: `${ageText(l)} · ${ex.meta.sources[l.source] || l.source}` }),
@@ -1238,12 +1240,19 @@ function updateAddButton() {
 }
 
 // --- Explore filters: nothing is on until you pick it; your picks are remembered --------
+const VISA_LABELS = { "no-sponsor": "No sponsorship", citizens: "US citizens only", clearance: "Clearance", sponsors: "Mentions sponsorship" };
+const FLAG_HINTS = {
+  "No sponsorship": "The posting says it can't sponsor a visa (now or later).",
+  "US citizens only": "The posting says the job is for US citizens (or citizens and green card holders) only.",
+  Clearance: "The posting asks for a security clearance, which needs US citizenship.",
+  "Mentions sponsorship": "The posting says it sponsors visas or that sponsorship is available; not a promise for every role or candidate.",
+};
 const GHOST_HINTS = {
   Reposted: "The same company and title came back after being gone, or it is on several of the company's own boards",
   Old: "Posted more than 45 days ago, or open in Explore that long",
   "Possibly evergreen": "A standing ad (talent pool, general application) rather than one opening",
 };
-const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost"];
+const FILTER_BOXES = ["ex-us", "ex-pay", "ex-soft", "ex-rules", "ex-hide-board", "ex-hide-agency", "ex-hide-ghost", "ex-hide-nosponsor", "ex-sponsors"];
 const FILTER_TEXTS = ["ex-q", "ex-loc", "ex-company", "ex-hide-co"];
 const FILTER_KEY = "jobhunt-explore-filters-v2";
 

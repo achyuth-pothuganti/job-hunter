@@ -137,3 +137,94 @@ def test_today_shows_the_flags(store: Any) -> None:
                date_posted="2026-09-01", found="2026-12-01")  # fmt: skip
     assert today._flags(pool, store, TODAY) == ["Old", "Possibly evergreen"]
     assert today._flags(pool, None, TODAY) == ["Old", "Possibly evergreen"]
+
+
+@pytest.mark.parametrize(
+    ("text", "tags"),
+    [
+        ("We are unable to sponsor H-1B visas for this role.", ["no-sponsor"]),
+        ("Must be authorized to work in the US without sponsorship.", ["no-sponsor"]),
+        ("Visa sponsorship is not available for this position.", ["no-sponsor"]),
+        ("We do not provide sponsorship now or in the future.", ["no-sponsor"]),
+        ("No H1B, no OPT. W2 only.", ["no-sponsor"]),
+        ("Must be a U.S. citizen due to contract requirements.", ["citizens"]),
+        ("USC/GC only", ["citizens"]),
+        ("Active Secret clearance required.", ["clearance"]),
+        ("Ability to obtain and maintain a DoD security clearance.", ["clearance"]),
+        ("TS/SCI with polygraph", ["clearance"]),
+        ("U.S. Citizenship required. Active Top Secret clearance.", ["citizens", "clearance"]),
+        ("Visa sponsorship is available for exceptional candidates.", ["sponsors"]),
+        (
+            "Visa sponsorship: We do sponsor visas! However, we aren't able to successfully "
+            "sponsor visas for every role and every candidate.",
+            ["sponsors"],
+        ),
+        # a "no" wins over a "yes" in the same posting
+        (
+            "Sponsorship is available for some teams. We cannot sponsor visas for this role.",
+            ["no-sponsor"],
+        ),
+        # nothing said, or only things that aren't about this job
+        ("Great culture. Python and Django. Remote in the US.", []),
+        ("We do not discriminate on the basis of citizenship or immigration status.", []),
+        ("Will you now or in the future require sponsorship?", []),
+        ("Our secret sauce is top secret.", []),
+        ("No visa required for this conference.", []),
+    ],
+)
+def test_visa_rules(text: str, tags: list[str]) -> None:
+    got, note = signals.visa("Engineer", text)
+    assert got == tags
+    assert bool(note) == bool(tags)  # the words it says it in, to check
+
+
+def test_visa_filter_and_chips(store: Any) -> None:
+    store.save([
+        item(1, company="Open", description="Python role. Visa sponsorship is available."),
+        item(2, company="Nope", description="We are unable to sponsor visas."),
+        item(3, company="Gov", description="Must be a U.S. citizen. TS/SCI required."),
+        item(4, company="Quiet", description="Python role."),
+    ], today="2026-12-07")  # fmt: skip
+    got = store.search(Filters(), today=TODAY)
+    visa = {r["company"]: r["visa"] for r in got["items"]}
+    assert visa == {"Open": ["sponsors"], "Nope": ["no-sponsor"],
+                    "Gov": ["citizens", "clearance"], "Quiet": []}  # fmt: skip
+    note = next(r["visa_note"] for r in got["items"] if r["company"] == "Nope")
+    assert "unable to sponsor" in note
+    assert got["facets"]["hide_no_sponsor"] == 2 and got["facets"]["sponsors"] == 1
+    kept = store.search(Filters(hide_no_sponsor=True), today=TODAY)
+    assert sorted(r["company"] for r in kept["items"]) == ["Open", "Quiet"]
+    assert [r["company"] for r in store.search(Filters(sponsors=True), today=TODAY)["items"]] == [
+        "Open"
+    ]
+    assert Filters.from_dict({"hide_no_sponsor": True, "sponsors": 1}).sponsors is True
+
+
+def test_fuller_text_updates_the_visa_flag(store: Any) -> None:
+    store.save([item(1, company="Acme")], today="2026-12-06")  # a list without text
+    store.save([item(1, company="Acme", description="We cannot sponsor H-1B visas.")],
+               today="2026-12-07")  # its detail page, read later  # fmt: skip
+    [row] = store.search(Filters(), today=TODAY)["items"]
+    assert row["visa"] == ["no-sponsor"]
+
+
+def test_older_files_get_visa_flags(tmp_path: Path) -> None:
+    s = explore.ListingStore(tmp_path / "explore.db")
+    s.save([item(1, description="US citizens only.")], today="2026-12-07")
+    with s._conn as c:  # as an older version left it
+        c.execute("UPDATE listings SET visa = ' ', visa_note = ''")
+        c.execute("UPDATE meta SET value = '3' WHERE key = 'search_version'")
+    s.close()
+    again = explore.ListingStore(tmp_path / "explore.db")
+    [row] = again.search(Filters(), today=TODAY)["items"]
+    assert row["visa"] == ["citizens"]
+    again.close()
+
+
+def test_today_shows_visa_flags(store: Any) -> None:
+    job = Job(url="u", title="Engineer", company="Gov", date_posted="2026-12-06",
+              found="2026-12-06", description="Must be a U.S. citizen.")  # fmt: skip
+    assert today._flags(job, store, TODAY) == ["US citizens only"]
+    friendly = Job(url="v", title="Engineer", company="Open", date_posted="2026-12-06",
+                   found="2026-12-06", description="Visa sponsorship is available.")  # fmt: skip
+    assert today._flags(friendly, store, TODAY) == []  # only the blocking ones warn

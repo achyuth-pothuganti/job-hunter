@@ -4,6 +4,10 @@
   C2C/visa recruiter text), or the company is on your known-agencies list
   (~/JobHunt/agencies.txt, yours to edit). Contract seekers often want these, so hiding them
   is a filter you turn on.
+- Visa: what the posting says about sponsorship: "No sponsorship" ("unable to sponsor",
+  "without sponsorship"), "US citizens only", "Clearance" (security clearances need US
+  citizenship), or "Mentions sponsorship" (it says it sponsors). Only the posting's own words
+  count: a posting that says nothing gets no flag, and its application form may still ask.
 - Likely ghost job: reposted (the same company and title came back after being gone, or it
   is on several of the company's own boards), old (posted, or open in Explore, more than 45
   days), or possibly evergreen ("talent pool", "general application").
@@ -155,3 +159,101 @@ def ghost_flags(
     if evergreen(title):
         out.append("Possibly evergreen")
     return out
+
+
+# --- visa sponsorship -----------------------------------------------------------------
+
+VISA_LABELS = {
+    "no-sponsor": "No sponsorship",
+    "citizens": "US citizens only",
+    "clearance": "Clearance",
+    "sponsors": "Mentions sponsorship",
+}
+VISA_BLOCKS = ("no-sponsor", "citizens", "clearance")  # what "Hide jobs that won't sponsor" hides
+
+_W = r"(?:[\w/'-]+\s+)"  # one word and its space
+_SPONSORED = (
+    r"(?:visa|sponsor(?:ship|ing)?|h-?1b|immigration|work (?:visa|permit|authori[sz]ation))"
+)
+_VISA_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "no-sponsor",
+        re.compile(
+            r"\b(?:not|unable|cannot|can ?not|won'?t|will not|do(?:es)? not|don'?t|doesn'?t|"
+            r"are not able|is not able|no longer|not in a position)\s+(?:to\s+)?" + _W + r"{0,4}?"
+            r"(?:provide|offer|sponsor|support|consider|extend)\w*\s+"
+            + _W
+            + r"{0,4}?"
+            + _SPONSORED
+            + r"|\b(?:visa|h-?1b|employment|immigration|work)\s+sponsorship\s+(?:is\s+)?"
+            r"(?:not\s+(?:available|offered|provided|possible|supported)|unavailable)"
+            r"|\bsponsorship\s+(?:is\s+|will\s+)?(?:not\s+(?:be\s+)?(?:available|offered|provided|"
+            r"possible|supported|considered)|unavailable)"
+            r"|\bno\s+(?:visa\s+|h-?1b\s+|employment\s+|immigration\s+)?sponsorship"
+            r"|\bwithout\s+(?:the\s+)?(?:need\s+(?:for|of)\s+)?(?:current\s+or\s+future\s+|"
+            r"present\s+or\s+future\s+|future\s+|any\s+)?(?:visa\s+|employer\s+|company\s+|"
+            r"employment\s+|h-?1b\s+)?sponsorship"
+            r"|\bnot\s+(?:eligible|able)\s+to\s+(?:be\s+)?sponsor"
+            r"|\bno\s+(?:h-?1b|opt|cpt|ead|visa)s?\b(?!\s*(?:is\s+|are\s+)?(?:needed|required))",
+            re.I,
+        ),
+    ),
+    (
+        "citizens",
+        re.compile(
+            r"\b(?:u\.?s\.?|united states)\s+citizenship\s+(?:is\s+)?(?:required|mandatory|needed)"
+            r"|\bcitizenship\s+(?:is\s+)?required"
+            r"|\bmust\s+(?:be|hold)\s+(?:an?\s+)?(?:u\.?s\.?|united states)\s+citizen"
+            r"|\b(?:u\.?s\.?|united states)\s+citizens?\s+only"
+            r"|\bonly\s+(?:u\.?s\.?\s+|united states\s+)?citizens"
+            r"|\b(?:open|available)\s+(?:only\s+)?to\s+(?:u\.?s\.?|united states)\s+citizens"
+            r"|\b(?:usc|gc)\s*(?:/|or|and|&|,)\s*(?:gc|usc)\b"
+            r"|\b(?:green\s+card|permanent\s+residents?)\s+(?:holders?\s+)?(?:or|and)\s+"
+            r"(?:u\.?s\.?\s+)?citizens?\s+only",
+            re.I,
+        ),
+    ),
+    (
+        "clearance",
+        re.compile(
+            r"\b(?:active|current|existing|interim)\s+(?:top\s+)?(?:secret|ts/sci|ts|dod|doe|"
+            r"public\s+trust|security)\s+(?:security\s+)?clearance"
+            r"|\b(?:security\s+)?clearance\s+(?:is\s+)?required"
+            r"|\b(?:must|able\s+to|ability\s+to)\s+(?:obtain|maintain|hold|possess)\s+"
+            r"(?:and\s+maintain\s+)?(?:an?\s+)?(?:active\s+)?(?:(?:top\s+)?secret|ts/sci|dod|"
+            r"government|federal|security)\s+(?:security\s+)?clearance"
+            r"|\bts\s*/\s*sci\b|\b(?:top\s+)?secret\s+(?:security\s+)?clearance\b|\bq\s+clearance\b",
+            re.I,
+        ),
+    ),
+    (
+        "sponsors",
+        re.compile(
+            r"\b(?:visa|h-?1b|immigration|employment)\s+sponsorship\s+(?:is\s+|may\s+be\s+)?"
+            r"(?:available|offered|provided|possible|supported)"
+            r"|\bsponsorship\s+(?:is\s+|may\s+be\s+)?available"
+            r"|\b(?:we|will|can|do|does|may)\s+(?:also\s+)?(?:provide|offer|consider)\s+"
+            r"(?:visa\s+|h-?1b\s+|immigration\s+)?sponsorship"
+            r"|\bwe\s+(?:will|can|do|may)\s+sponsor\b"
+            r"|\bopen\s+to\s+sponsor(?:ing)?\b"
+            r"|\bsponsorship\s+(?:is\s+)?(?:offered|provided)\s+for",
+            re.I,
+        ),
+    ),
+)
+
+
+def visa(title: str, text: str) -> tuple[list[str], str]:
+    """What the posting says about visas: (tags, the words it says it in). Tags come from
+    VISA_LABELS. "Mentions sponsorship" only counts when nothing says the opposite."""
+    body = f"{title}\n{(text or '')[:20000]}"
+    tags: list[str] = []
+    quotes: list[str] = []
+    for tag, rule in _VISA_RULES:
+        if tag == "sponsors" and tags:
+            continue
+        m = rule.search(body)
+        if m:
+            tags.append(tag)
+            quotes.append(" ".join(m.group(0).split())[:90])
+    return tags, " · ".join(f"\u201c{q}\u201d" for q in quotes)

@@ -115,6 +115,8 @@ class Listing:
     agency: str = ""  # why it looks like a staffing agency's listing ("" = it doesn't)
     reposted: bool = False  # came back after being gone, or on several company boards
     evergreen: bool = False  # "Talent Pool", "General Application"...
+    visa: str = " "  # what the posting says about visas: " no-sponsor clearance " (signals)
+    visa_note: str = ""  # the words it says it in
     found: str = ""
     seen: str = ""
 
@@ -797,7 +799,7 @@ COLUMNS = (
     "url", "dedupe_key", "source", "title", "company", "location", "remote", "contract",
     "us_ok", "job_type", "salary", "posted", "description", "search", "found", "seen",
     "software", "excluded", "workplace", "kinds", "level", "pay_value", "match", "apply_url",
-    "agency", "reposted", "evergreen",
+    "agency", "reposted", "evergreen", "visa", "visa_note",
 )  # fmt: skip
 NEW_LISTING_COLUMNS = (
     ("software", "INTEGER NOT NULL DEFAULT 1"),
@@ -811,6 +813,8 @@ NEW_LISTING_COLUMNS = (
     ("agency", "TEXT NOT NULL DEFAULT ''"),
     ("reposted", "INTEGER NOT NULL DEFAULT 0"),
     ("evergreen", "INTEGER NOT NULL DEFAULT 0"),
+    ("visa", "TEXT NOT NULL DEFAULT ' '"),
+    ("visa_note", "TEXT NOT NULL DEFAULT ''"),
 )
 SEARCH_SCHEMA = """
 CREATE INDEX IF NOT EXISTS listings_age ON listings (COALESCE(NULLIF(posted, ''), found));
@@ -838,7 +842,7 @@ CREATE TRIGGER IF NOT EXISTS listings_fts_au AFTER UPDATE OF title, company, loc
     VALUES (new.id, new.title, new.company, new.location, new.description);
 END;
 """
-SEARCH_VERSION = "3"  # bump to work out the search columns again for stored listings
+SEARCH_VERSION = "4"  # bump to work out the search columns again for stored listings
 
 
 class ListingStore:
@@ -894,6 +898,11 @@ class ListingStore:
             c.executemany(
                 "UPDATE listings SET evergreen = ? WHERE id = ?",
                 [(int(signals.evergreen(r["title"])), r["id"]) for r in more],
+            )
+            texts = c.execute("SELECT id, title, description FROM listings").fetchall()
+            c.executemany(
+                "UPDATE listings SET visa = ?, visa_note = ? WHERE id = ?",
+                [(*_visa(r["title"], r["description"]), r["id"]) for r in texts],
             )
             c.executemany(  # what Explore has seen so far starts the repost history
                 "INSERT OR IGNORE INTO history (key, first, last, url, posted, hosts) "
@@ -1005,6 +1014,7 @@ class ListingStore:
             for item in items:
                 url = normalize_url(item.url)
                 item.agency = self.agencies.reason(url, item.company, item.description)
+                item.visa, item.visa_note = _visa(item.title, item.description)
                 item.reposted = self._history(c, item, url, today)
                 same_title = dedupe_key(item.company, item.title)
                 # A hiring system's own job id tells jobs with the same title apart (and one
@@ -1028,11 +1038,24 @@ class ListingStore:
                     if row is not None and item.source == "portals" and row["source"] != "portals":
                         # The company's own posting beats a job board's copy of it.
                         c.execute(
-                            "UPDATE listings SET url = ?, source = 'portals', description = "
+                            "UPDATE listings SET url = ?, source = 'portals', "
+                            "visa = CASE WHEN length(?) > length(description) THEN ? ELSE visa "
+                            "END, visa_note = CASE WHEN length(?) > length(description) THEN ? "
+                            "ELSE visa_note END, description = "
                             "CASE WHEN length(?) > length(description) THEN ? ELSE description "
                             "END WHERE id = ? AND NOT EXISTS "
                             "(SELECT 1 FROM listings WHERE url = ?)",
-                            (url, item.description, item.description, row["id"], url),
+                            (
+                                url,
+                                item.description,
+                                item.visa,
+                                item.description,
+                                item.visa_note,
+                                item.description,
+                                item.description,
+                                row["id"],
+                                url,
+                            ),
                         )
                 if row is not None:
                     c.execute(
@@ -1091,12 +1114,12 @@ class ListingStore:
         c.execute(
             "UPDATE listings SET description = ?, location = ?, job_type = ?, remote = ?, "
             "contract = ?, us_ok = ?, workplace = ?, kinds = ?, level = ?, pay_value = ?, "
-            "agency = ?, match = ? WHERE id = ?",
+            "agency = ?, visa = ?, visa_note = ?, match = ? WHERE id = ?",
             (
                 item.description[:60_000], item.location, item.job_type,
                 None if item.remote is None else int(item.remote), int(item.contract),
                 int(item.us_ok), item.workplace, item.kinds, item.level, item.pay_value,
-                item.agency,
+                item.agency, item.visa, item.visa_note,
                 self.matcher.score(item.title, item.description) if self.matcher else None,
                 listing_id,
             ),
@@ -1137,6 +1160,7 @@ class ListingStore:
                 "SELECT id, url, source, title, company, location, remote, contract, us_ok, "
                 "software, excluded, workplace, kinds, level, match, job_type, salary, posted, "
                 "found, search, length(description) AS text_len, agency, reposted, evergreen, "
+                "visa, visa_note, "
                 "(COALESCE(NULLIF(posted, ''), found) < ? OR found < ?) AS old, "
                 f"COALESCE(NULLIF(posted, ''), found) AS age FROM listings WHERE {where} "
                 f"ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1148,6 +1172,7 @@ class ListingStore:
             item = dict(r)
             item.pop("age")
             item["kinds"] = item["kinds"].split()
+            item["visa"] = item["visa"].split()
             item["job_id"] = on_board.get(item["url"])
             item["ghost"] = [
                 name
@@ -1204,6 +1229,8 @@ class ListingStore:
             ("hide_board", "url NOT IN (SELECT url FROM temp.board_urls)"),
             ("hide_agency", "agency = ''"),
             ("hide_ghost", _NOT_GHOST.replace("?", f"'{_old_since(today)}'")),
+            ("hide_no_sponsor", _VISA_OK),
+            ("sponsors", "visa LIKE '% sponsors %'"),
         ):
             where, args = without(name)
             out[name] = (
@@ -1476,6 +1503,15 @@ def _join(parts: Iterable[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
     return (" AND ".join(sql) or "1"), args
 
 
+_VISA_OK = " AND ".join(f"visa NOT LIKE '% {t} %'" for t in signals.VISA_BLOCKS)
+
+
+def _visa(title: str, text: str | None) -> tuple[str, str]:
+    """(" no-sponsor clearance ", the words) for the visa column: spaces around each tag."""
+    tags, note = signals.visa(title or "", text or "")
+    return f" {' '.join(tags)} " if tags else " ", note
+
+
 _NOT_GHOST = (
     "reposted = 0 AND evergreen = 0 AND COALESCE(NULLIF(posted, ''), found) >= ? AND found >= ?"
 )
@@ -1509,6 +1545,8 @@ class Filters:
     hide_board: bool = False
     hide_agency: bool = False  # staffing agencies' listings
     hide_ghost: bool = False  # reposted, old (45+ days) or possibly evergreen
+    hide_no_sponsor: bool = False  # says no sponsorship, US citizens only or a clearance
+    sponsors: bool = False  # says it sponsors visas
     source: list[str] = field(default_factory=list)  # empty: every source
     company: str = ""
     hide_companies: list[str] = field(default_factory=list)
@@ -1536,6 +1574,8 @@ class Filters:
             hide_board=bool(raw.get("hide_board")),
             hide_agency=bool(raw.get("hide_agency")),
             hide_ghost=bool(raw.get("hide_ghost")),
+            hide_no_sponsor=bool(raw.get("hide_no_sponsor")),
+            sponsors=bool(raw.get("sponsors")),
             source=words(raw.get("source")),
             company=str(raw.get("company") or "")[:100],
             hide_companies=words(raw.get("hide_companies")),
@@ -1582,6 +1622,10 @@ class Filters:
             out["hide_agency"] = ("agency = ''", [])
         if self.hide_ghost:
             out["hide_ghost"] = (_NOT_GHOST, [_old_since(today)] * 2)
+        if self.hide_no_sponsor:
+            out["hide_no_sponsor"] = (_VISA_OK, [])
+        if self.sponsors:
+            out["sponsors"] = ("visa LIKE '% sponsors %'", [])
         if self.source:
             out["source"] = (f"source IN ({','.join('?' * len(self.source))})", self.source)
         if self.company.strip():

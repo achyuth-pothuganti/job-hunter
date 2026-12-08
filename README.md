@@ -105,7 +105,8 @@ time, so it stays quick with tens of thousands of listings.
   workplace (remote, hybrid, on-site); job type (contract, full-time, C2C, W2,
   contract-to-hire); experience (junior, mid, senior, lead, from the title or "N+ years");
   posted within; pay listed; software roles; hide your excluded titles/companies; hide jobs
-  on your board; hide staffing agencies; hide likely ghost jobs; source; company (the busiest ones are one click away); companies to hide.
+  on your board; hide staffing agencies; hide likely ghost jobs; hide jobs that won't
+  sponsor a visa; says it sponsors visas; source; company (the busiest ones are one click away); companies to hide.
   **Filters** shows how many are on, **Clear all** turns them off, and your picks are
   remembered in this browser.
 - **Sort**: *Best match for you* (when you have a resume), *Newest* or *Pay*. The match %
@@ -127,6 +128,16 @@ time, so it stays quick with tens of thousands of listings.
   than 45 days) and **Possibly evergreen** (titles like "Talent Pool" or "General
   Application"). **Hide likely ghost jobs** hides all three. A flag is a hint, not proof:
   some real jobs are reposted.
+
+- **Visa** chips say what the posting itself says, with its words when you hover:
+  **No sponsorship** ("unable to sponsor", "without sponsorship", "No H1B/OPT"), **US
+  citizens only** (including "USC/GC only"), **Clearance** (a security clearance, which needs
+  US citizenship) and **Mentions sponsorship** ("visa sponsorship is available"; a "no" in
+  the same posting wins). **Hide jobs that won't sponsor a visa** hides the first three.
+  It reads only the posting: one that says nothing gets no chip, a posting without its text
+  (some Workday and Paylocity lists) can't be checked until its text is read, and the
+  application form may still ask. A chip is a reason to look, not a verdict. Today shows the
+  first three on jobs you have added.
 
 Tick jobs and **Add selected** (or **Add** on one): only then is each job read in full and
 scored by Claude, and it appears on your board.
