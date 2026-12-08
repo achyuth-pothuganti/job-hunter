@@ -113,3 +113,16 @@ def test_explore_page_offers_it(board: Any) -> None:  # noqa: F811
     assert meta["sources"]["students"] == "Internship & new-grad lists"
     got = c.post("/api/explore/search", {"term": ["summer-2027"], "kind": ["newgrad"]})
     assert got["total"] == 0 and "term" in got["facets"]
+
+
+def test_search_sees_what_another_process_saved(tmp_path: Path) -> None:
+    """The board keeps one connection open; listings saved by another process (the alerts
+    check, a refresh from the terminal) must show up without a restart."""
+    board_side = explore.ListingStore(tmp_path / "explore.db")
+    other = explore.ListingStore(tmp_path / "explore.db")
+    assert board_side.search(Filters(), known=["Co1"])["total"] == 0
+    other.save([explore._finish(explore.Listing(url="https://x.io/1", source="dice",
+                                                title="Engineer", company="Co1"))])  # fmt: skip
+    assert board_side.search(Filters())["total"] == 1
+    other.close()
+    board_side.close()

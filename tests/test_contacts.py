@@ -130,3 +130,13 @@ def test_cli_import(home: Path, tmp_path: Path, capsys: Any) -> None:
     out = capsys.readouterr().out
     assert "4 new" in out and "contacts.db" in out
     assert (home / "contacts.db").exists()
+
+
+def test_store_sees_an_import_from_the_terminal(tmp_path: Path) -> None:
+    board_side = contacts.ContactStore(tmp_path / "contacts.db")
+    assert board_side.at(["Palantir"]) == {}
+    terminal = contacts.ContactStore(tmp_path / "contacts.db")
+    terminal.add(contacts.parse(EXPORT))
+    terminal.close()
+    assert board_side.at(["Palantir"])["Palantir"][0]["name"] == "Grace Hopper"
+    board_side.close()

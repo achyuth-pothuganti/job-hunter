@@ -1240,6 +1240,9 @@ class ListingStore:
             c.executemany(
                 "INSERT OR IGNORE INTO temp.known_companies VALUES (?)", [(n,) for n in known]
             )
+            # Close the transaction those writes opened: left open, this connection would
+            # keep reading an old snapshot and never see listings another process saved.
+            c.commit()
             parts = f.where(today)
             where, args = _join(parts.values())
             total = c.execute(f"SELECT count(*) FROM listings WHERE {where}", args).fetchone()[0]

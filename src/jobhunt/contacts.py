@@ -305,6 +305,7 @@ class ContactStore:
             c.execute("CREATE TEMP TABLE IF NOT EXISTS wanted (key TEXT PRIMARY KEY)")
             c.execute("DELETE FROM temp.wanted")
             c.executemany("INSERT OR IGNORE INTO temp.wanted VALUES (?)", [(k,) for k in want])
+            c.commit()  # else this connection keeps an old snapshot (see explore.search)
             rows = c.execute(
                 "SELECT DISTINCT k.key, p.id, p.first, p.last, p.position, p.url, p.company "
                 "FROM company_keys k JOIN temp.wanted w ON w.key = k.key "
