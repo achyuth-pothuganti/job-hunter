@@ -333,6 +333,96 @@ async function h1bSettings() {
   ];
 }
 
+// --- Widen my search: related job titles (O*NET), with how many Explore listings have them --
+const widenUi = { term: "", code: "", added: new Set() };
+
+async function openWiden(term) {
+  if (term !== undefined) { widenUi.term = term; widenUi.code = ""; }
+  const body = $("widen-body");
+  const st = await attempt(() => api("widen"));
+  if (!st) return;
+  if (!widenUi.term) widenUi.term = st.terms[0] || "";
+  const head = h("div", { class: "row", style: "display:flex;justify-content:space-between" },
+    h("h2", { text: "Widen my search" }),
+    h("button", { class: "ghost close", onclick: () => $("dlg-widen").close(), text: "\u00d7" }));
+  const foot = h("p", { class: "muted small-print" },
+    "Searching titles next to your own finds jobs you'd miss: in a ",
+    h("a", { href: st.evidence, target: "_blank", rel: "noopener noreferrer", text: "randomized trial" }),
+    ", job seekers shown related occupations searched more broadly and got more interviews. A suggestion is a title to look at, not a promise you're qualified: read the postings. ",
+    st.credit);
+  if (!$("dlg-widen").open) $("dlg-widen").showModal();
+  if (!st.ready) {
+    const go = async () => {
+      if (!(await runTask("widen/download", {}))) return;
+      pane.replaceChildren(h("p", { class: "muted", text: "Downloading O*NET's files (about 7 MB)…" }));
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const s2 = await api("widen").catch(() => null);
+        if (s2 && s2.ready) return openWiden();
+        if (state.task && state.task.state === "failed") break;
+      }
+      pane.replaceChildren(h("p", { class: "muted", text: "The download didn't finish: see the message at the bottom of the window, then try again." }));
+    };
+    const pane = h("div", {},
+      h("p", { text: "Job Hunter suggests job titles related to the ones you search, from O*NET, the Labor Department's free occupation database: for each occupation, the ones most related to it and the titles people in them use. It counts how many listings in Explore have each title." }),
+      h("p", { class: "muted", text: "First it downloads four O*NET files (about 7 MB) from onetcenter.org, once, to ~/JobHunt/onet/. Nothing about you is sent." }),
+      h("div", { class: "dlg-actions" }, h("button", { class: "primary", onclick: go, text: "Download O*NET's files" })));
+    body.replaceChildren(head, pane, foot);
+    return;
+  }
+  const typed = h("input", { type: "text", placeholder: "Another job title", value: st.terms.includes(widenUi.term) ? "" : widenUi.term });
+  const pick = (t) => { widenUi.term = t; widenUi.code = ""; openWiden(); };
+  const chooser = h("div", { class: "widen-terms" },
+    ...st.terms.map((t) => h("button", { class: t === widenUi.term ? "chip on" : "chip", onclick: () => pick(t), text: t })),
+    h("form", { class: "widen-other", onsubmit: (e) => { e.preventDefault(); if (typed.value.trim()) pick(typed.value.trim()); } },
+      typed, h("button", { class: "secondary small", type: "submit", text: "Show" })));
+  const result = h("div", {}, h("p", { class: "muted", text: widenUi.term ? "Looking…" : "Pick a title, or type one." }));
+  body.replaceChildren(head, h("p", { class: "muted", text: "Your search terms:" }), chooser, result, foot);
+  if (!widenUi.term) return;
+  const r = await attempt(() => api("widen", { term: widenUi.term, code: widenUi.code }));
+  if (!r) return;
+  if (!r.occupation) {
+    result.replaceChildren(h("p", { text: `O*NET has no clear match for \u201c${r.term}\u201d. Try a more common title, like Software Engineer or Data Analyst (a one-word title like Engineer could be dozens of occupations).` }));
+    return;
+  }
+  const mine = new Set(st.terms.map((t) => t.toLowerCase()));
+  const search = (title) => {
+    $("dlg-widen").close();
+    $("ex-q").value = `title:"${title}"`;
+    showView("explore");
+  };
+  const add = async (title, btn) => {
+    const a = await attempt(() => api("widen/add", { title }));
+    if (!a) return;
+    widenUi.added.add(title.toLowerCase());
+    btn.disabled = true;
+    btn.textContent = "Added";
+    toast(`Added \u201c${title}\u201d to your search terms: the next run looks for it too.`);
+  };
+  result.replaceChildren(
+    h("p", {}, `\u201c${r.term}\u201d reads as O*NET's `, h("b", { text: r.occupation.title }), ".",
+      r.others.length ? " Not right? " : "",
+      ...r.others.map((o) => h("button", { class: "linkish", onclick: () => { widenUi.code = o.code; openWiden(); }, text: o.title }))
+        .flatMap((b, i) => (i ? [", ", b] : [b]))),
+    r.related.length ? null : h("p", { class: "muted", text: "O*NET lists no related occupations for it." }),
+    h("div", { class: "widen-list" }, r.related.map((o) => h("section", { class: "widen-occ" },
+      h("div", { class: "widen-occ-head" },
+        h("b", { text: o.title }),
+        o.close && h("span", { class: "chip on", title: "One of O*NET's most related occupations", text: "closely related" }),
+        h("span", { class: "muted", text: o.count ? `${o.count.toLocaleString()} listing${o.count === 1 ? "" : "s"} in Explore` : "none in Explore yet" })),
+      h("ul", { class: "widen-titles" }, o.titles.map((t) => {
+        const done = mine.has(t.title.toLowerCase()) || widenUi.added.has(t.title.toLowerCase());
+        const btn = h("button", { class: "ghost small", disabled: done, text: done ? "In your searches" : "+ Add to my searches" });
+        btn.onclick = () => add(t.title, btn);
+        return h("li", {},
+          h("span", { class: "widen-title", text: t.title }),
+          h("span", { class: "muted", text: t.count.toLocaleString() }),
+          h("button", { class: "secondary small", disabled: !t.count, onclick: () => search(t.title), text: "Search in Explore" }),
+          btn);
+      }))))),
+  );
+}
+
 // --- Hiring posts you saved: one at a time, from your screen (Chrome helper) or pasted ------
 const postsUi = { show: "new" };
 
@@ -815,6 +905,7 @@ SETTINGS_RENDER.search = async () => {
   return [
     h("p", { class: "muted", text: `What Find jobs and the morning run look for. Saved to ${r.path} (the old one is kept as config.yaml.bak; your comments stay).` }),
     field("Search terms (one per line)", terms, "Every term is searched in every location."),
+    h("p", {}, h("button", { class: "linkish", onclick: () => { $("dlg-settings").close(); openWiden(); }, text: "Widen my search: titles related to these, with how many listings have them" })),
     h("div", { class: "set-row" },
       h("label", { class: "toggle" }, remote, " Remote only (hybrid and on-site are dropped)"),
       h("label", { class: "toggle" }, contract, " Contract only (C2C, W2 contract, 1099, contract-to-hire)")),
@@ -1799,6 +1890,7 @@ $("ex-list").addEventListener("scroll", () => { // near the bottom: the next 50
   if (l.scrollTop + l.clientHeight > l.scrollHeight - 400) searchExplore(false);
 });
 $("ex-clear").addEventListener("click", clearFilters);
+$("ex-widen").addEventListener("click", () => openWiden());
 
 // Alerts: save what's on screen; a notification's link (#alert=<name>) opens it again.
 async function saveAlertSearch() {

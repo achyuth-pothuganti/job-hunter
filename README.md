@@ -152,6 +152,20 @@ time, so it stays quick with tens of thousands of listings.
   any link Explore finds. **New grad** also marks titles such as "New Grad",
   "Entry-level", "Early Career" and "Graduate Program" from every source.
 
+- **Widen my search** (under the search box, and in Settings → Search): job titles next to
+  the ones you search. Searching only the titles you already know misses jobs: in a
+  [randomized trial](https://docs.iza.org/dp10068.pdf) (Belot, Kircher and Muller, 2019),
+  job seekers shown related occupations searched more broadly and got more interviews.
+  Pick one of your search terms or type any title. Job Hunter reads it as one of O*NET's
+  occupations (the Labor Department's free occupation database; click another if it
+  guessed wrong) and lists the occupations O*NET rates most related, each with the titles
+  people in it use and how many Explore listings have each title. **Search in Explore**
+  puts `title:"Data Scientist"` in the search box (those words, together, in the title;
+  you can type that too); **+ Add to my searches** adds the title to your search terms for
+  the next run. A suggestion is a title to look at, not a promise you're qualified. The
+  first time, it downloads four O*NET files (about 7 MB) from onetcenter.org to
+  `~/JobHunt/onet/`; nothing about you is sent.
+
 Tick jobs and **Add selected** (or **Add** on one): only then is each job read in full and
 scored by Claude, and it appears on your board.
 
@@ -509,6 +523,7 @@ site passwords or cookies and never signs in for you.
 | `posts.db` | Hiring posts you saved (the post's text, author, headline, links) |
 | `opt.json` | Your OPT dates, jobs on OPT and E-Verify answers (Settings → OPT) |
 | `h1b.db` | The DOL LCA and USCIS H-1B files you imported (public government data) |
+| `onet/` | O*NET's occupation files for Widen my search (public data, downloaded once) |
 
 ## How it stays honest
 
@@ -542,6 +557,15 @@ which some parsers misread as years of experience.
   **Send this search to Explore**, or add jobs by link.
 - Postings re-shared by job boards (e.g. "Tech Ladies") show the board as the company.
 - No auto-submit, on purpose: it gets accounts banned and sends weak applications.
+
+## Credits
+
+Widen my search uses information from the
+[O*NET 31.0 Database](https://www.onetcenter.org/database.html) by the U.S. Department of
+Labor, Employment and Training Administration (USDOL/ETA), used under the
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) license. Job Hunter matches titles
+to occupations and counts listings with it; USDOL/ETA has not approved, endorsed or tested
+these changes. O*NET® is a trademark of USDOL/ETA.
 
 ## Develop
 

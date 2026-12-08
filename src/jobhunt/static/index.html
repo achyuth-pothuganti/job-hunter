@@ -50,6 +50,7 @@
   <main class="explore" id="explore" aria-label="Explore listings" hidden>
     <aside class="ex-side" id="ex-side" aria-label="Filters">
       <input id="ex-q" type="search" placeholder="Search title, company, skills…" aria-label="Search listings" autocomplete="off">
+      <button class="linkish small" id="ex-widen" type="button" title="Job titles next to the ones you search, from the Labor Department's O*NET data">Widen my search: related titles</button>
       <div class="ex-side-head"><h3>Sort by</h3>
         <button class="ghost small" id="ex-clear" type="button">Clear all</button></div>
       <select id="ex-sort" aria-label="Sort by">
@@ -206,6 +207,10 @@
 
   <dialog id="dlg-helper">
     <div class="dlg wide" id="helper-body"></div>
+  </dialog>
+
+  <dialog id="dlg-widen">
+    <div class="dlg wide" id="widen-body"></div>
   </dialog>
 
   <dialog id="dlg-settings">

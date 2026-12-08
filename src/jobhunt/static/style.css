@@ -354,3 +354,18 @@ p.warn { color: var(--warn); font-size: 13px; }
 .t-sec.opt.warn .meter > div { background: #f59e0b; }
 .t-sec.opt.bad .meter > div { background: #dc2626; }
 .sub.warn { color: #b45309; }
+
+/* Widen my search */
+#ex-widen { display: block; margin: 4px 0 8px; font-size: 12px; }
+.widen-terms { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
+.widen-terms .chip { border: 0; cursor: pointer; font-size: 12px; padding: 3px 10px; }
+.widen-other { display: flex; gap: 6px; }
+.widen-other input { width: 180px; }
+.widen-list { display: grid; gap: 10px; max-height: 55vh; overflow: auto; }
+.widen-occ { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.widen-occ-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.widen-occ-head .muted { margin-left: auto; font-size: 12px; }
+.widen-titles { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.widen-titles li { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; align-items: center; }
+.widen-title { font-size: 13px; }
+.small-print { font-size: 11px; margin-top: 12px; }

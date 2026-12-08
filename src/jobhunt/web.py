@@ -46,11 +46,12 @@ from jobhunt import (
     signals,
     today,
     tracking,
+    widen,
 )
 from jobhunt.app import MAX_IMPORT, App, ApplyBlocked, RunSummary
 from jobhunt.db import STATUSES, Job
 from jobhunt.llm import Ask, ClaudeCLI, LLMError
-from jobhunt.posting import PostingError, Reader, board_job_link, from_text
+from jobhunt.posting import PostingError, Reader, board_job_link, fetch_api, from_text
 from jobhunt.search import Scraper, has_job_type, is_remote
 
 MAX_BODY = 1_000_000
@@ -367,6 +368,14 @@ class Board:
                         self.cfg.root, company, str(body.get("answer") or "")
                     ))  # fmt: skip
                     return {"everify": opt.everify_for(opt.load(self.cfg.root), company)}
+                case "GET", ["widen"]:
+                    return self.widen_state()
+                case "POST", ["widen", "download"]:
+                    return self.widen_download()
+                case "POST", ["widen"]:
+                    return self.widen(body)
+                case "POST", ["widen", "add"]:
+                    return self.widen_add(body)
                 case "GET", ["h1b"]:
                     return self.h1b_state()
                 case "POST", ["h1b", "import"]:
@@ -866,6 +875,51 @@ class Board:
             return {"files": len(files)}
 
         return self._start("Import H-1B records", work)
+
+    # --- Widen my search (widen.py): related titles from O*NET, counted in Explore -------
+
+    def widen_state(self) -> dict[str, Any]:
+        return {"ready": widen.ready(self.cfg.root), "terms": list(self.cfg.search_terms),
+                "credit": widen.CREDIT, "evidence": widen.EVIDENCE}  # fmt: skip
+
+    def widen_download(self) -> dict[str, Any]:
+        """O*NET's files, once (about 7 MB), from onetcenter.org."""
+        fetch = self._fetch or discover.polite(
+            lambda url: fetch_api(url, limit=40_000_000, timeout=60)
+        )
+
+        def work(app: App, task: Task) -> dict[str, Any]:
+            task.messages.append("Downloading O*NET's occupation files (about 7 MB)...")
+            try:
+                widen.download(self.cfg.root, fetch)
+            except (PostingError, ValueError, OSError) as exc:
+                raise ValueError(f"Couldn't download O*NET's files: {exc}") from exc
+            task.messages.append("Done: related titles are ready.")
+            return {"ready": True}
+
+        return self._start("Download O*NET", work)
+
+    def widen(self, body: dict[str, Any]) -> dict[str, Any]:
+        term = " ".join(str(body.get("term") or "").split())[:100]
+        if not term:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Which job title?")
+        if not widen.ready(self.cfg.root):
+            raise HttpError(HTTPStatus.CONFLICT, "Download O*NET's files first.")
+        try:
+            return widen.suggest(widen.load(self.cfg.root), term, self.cfg.search_terms,
+                                 self.listings, str(body.get("code") or ""))  # fmt: skip
+        except KeyError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, "No such occupation.") from exc
+
+    def widen_add(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Add a title to your search terms (Settings, Search), for the next run."""
+        title = " ".join(str(body.get("title") or "").split())[:80]
+        if not title:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Which title?")
+        terms = list(self.cfg.search_terms)
+        if title.lower() not in {t.lower() for t in terms}:
+            self.save_settings({"values": {"search_terms": [*terms, title]}})
+        return {"terms": list(self.cfg.search_terms)}
 
     def has_contacts(self) -> bool:
         return self.contacts.count()["with_company"] > 0

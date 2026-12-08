@@ -1547,6 +1547,28 @@ class ListingStore:
         with self._lock:
             return int(self._conn.execute("SELECT count(*) FROM listings").fetchone()[0])
 
+    def title_counts(self, titles: Iterable[str]) -> dict[str, int]:
+        """How many listings have each of these titles (its words, in order) in their title."""
+        out = {}
+        with self._lock:
+            for t in titles:
+                q = title_phrase(t)
+                out[t] = int(self._conn.execute(
+                    "SELECT count(*) FROM listings_fts WHERE listings_fts MATCH ?", (q,)
+                ).fetchone()[0]) if q else 0  # fmt: skip
+        return out
+
+    def title_count_any(self, titles: Iterable[str]) -> int:
+        """How many listings have any of these titles in their title."""
+        qs = [q for q in map(title_phrase, titles) if q]
+        if not qs:
+            return 0
+        with self._lock:
+            return int(self._conn.execute(
+                "SELECT count(*) FROM listings_fts WHERE listings_fts MATCH ?",
+                (" OR ".join(f"({q})" for q in qs),),
+            ).fetchone()[0])  # fmt: skip
+
     def max_id(self) -> int:
         with self._lock:
             row = self._conn.execute("SELECT COALESCE(max(id), 0) FROM listings").fetchone()
@@ -1632,11 +1654,28 @@ def _old_since(today: date) -> str:
     return (today - timedelta(days=signals.OLD_DAYS)).isoformat()
 
 
+_IN_TITLE = re.compile(r'title:\s*"([^"]*)"?', re.I)
+
+
+def title_phrase(title: str) -> str:
+    """An FTS5 query for listings with these words, in this order, in their title; the last
+    word may go on ('Data Scientist' finds Data Scientists)."""
+    words = re.findall(r"[\w+#.]+", title.lower())[:8]
+    if not words:
+        return ""
+    last = words[-1]
+    words[-1] = last[:-1] if len(last) > 3 and last.endswith("s") else last
+    return 'title : "' + " ".join(w.replace('"', "") for w in words) + '" *'
+
+
 def _fts_query(text: str) -> str:
     """What you typed, as an FTS5 query: every word must appear (as a word start), so
-    'pyth djan' finds Python Django. Quotes keep symbols like C# or .NET literal."""
-    words = re.findall(r"[\w+#.]+", text.lower())
-    return " AND ".join('"' + w.replace('"', "") + '"*' for w in words[:12])
+    'pyth djan' finds Python Django. Quotes keep symbols like C# or .NET literal.
+    title:"Data Scientist" asks for those words together in the title."""
+    parts = [q for q in (title_phrase(m.group(1)) for m in _IN_TITLE.finditer(text)) if q]
+    words = re.findall(r"[\w+#.]+", _IN_TITLE.sub(" ", text).lower())
+    parts += ['"' + w.replace('"', "") + '"*' for w in words]
+    return " AND ".join(parts[:12])
 
 
 @dataclass(slots=True)
