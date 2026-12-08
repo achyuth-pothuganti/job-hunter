@@ -15,10 +15,10 @@ async function board(path, body) {
 
 chrome.action.onClicked.addListener(async (tab) => {
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["fill.js"] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["workday.js", "fill.js"] });
   } catch (err) {
     // Frames on other sites can't be reached; the main page usually can.
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["fill.js"] }).catch(() => {});
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["workday.js", "fill.js"] }).catch(() => {});
   }
 });
 

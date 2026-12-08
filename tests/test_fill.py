@@ -43,6 +43,26 @@ def test_match_job() -> None:
     assert fill.match_job(jobs, ["https://example.com/careers"]) is None
 
 
+def test_match_a_workday_application() -> None:
+    job = Job(
+        url="https://acme.wd5.myworkdayjobs.com/Careers/job/Remote-USA/Python-Engineer_R-1234",
+        title="Python Engineer",
+    )
+    other = Job(url="https://acme.wd5.myworkdayjobs.com/Careers/job/Austin/Design_R-99", title="D")
+    jobs = [other, job]
+    base = "https://acme.wd5.myworkdayjobs.com"
+    for page in (
+        f"{base}/en-US/Careers/job/Remote-USA/Python-Engineer_R-1234/apply/applyManually",
+        f"{base}/Careers/job/Remote-USA/Python-Engineer_R-1234/apply",
+        f"{base}/en-US/Careers/job/Remote-USA/Python-Engineer_R-1234",
+    ):
+        assert fill.match_job(jobs, [page]) is job, page
+    assert fill.match_job(jobs, [f"{base}/en-US/Careers/job/Remote-USA/Other_R-5/apply"]) is None
+    # elsewhere, /apply still makes a different page
+    gh = Job(url="https://example.com/careers/jobs/7", title="E")
+    assert fill.match_job([gh], ["https://example.com/en-US/careers/jobs/7/apply"]) is None
+
+
 def test_extension_folder(home: Path) -> None:
     out = fill.write_extension(home, "http://127.0.0.1:8790", "k" * 40)
     assert {"manifest.json", "background.js", "fill.js", "config.js"} <= {

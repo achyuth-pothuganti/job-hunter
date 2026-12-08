@@ -1,0 +1,75 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fake Workday application</title></head><body>
+<!-- A made-up Workday-style application (no real company's page) for test_extension.py:
+     the test plays the person, moving to the next step every 2.5 s; the helper must only fill. -->
+<main id="main"></main>
+<button data-automation-id="pageFooterNextButton" id="next" onclick="window.LOG.push('NEXT CLICKED BY SOMEONE')">Save and Continue</button>
+<pre id="result"></pre>
+<script>
+window.LOG = [];
+window.addEventListener('error', (e) => LOG.push('ERROR ' + e.message));
+window.addEventListener('unhandledrejection', (e) => LOG.push('REJECT ' + (e.reason && e.reason.stack)));
+const _as = Element.prototype.attachShadow;
+Element.prototype.attachShadow = function (o) { return _as.call(this, { ...o, mode: 'open' }); };
+window.chrome = window.chrome || {};
+window.chrome.runtime = { sendMessage: (msg, cb) => setTimeout(() => cb({ ok: true, data: {
+  job: { id: 7, label: "#7 Acme: Python Engineer" }, jobs: [],
+  profile: { first_name: "Sam", last_name: "Rivera", full_name: "Sam Rivera", email: "sam@example.com", phone: "404-555-0100", linkedin: "", github: "", location: "Atlanta, GA" },
+  answers: { authorized_us: "Yes", need_sponsorship: "No", hourly_rate: "75", city: "Atlanta", state: "GA", zip: "30301", country: "United States" },
+  resume: { name: "Sam Rivera Resume.docx", type: "application/octet-stream", base64: btoa("PK fake") } } }), 10) };
+
+let n = 0;
+function dropdown(id, label, options, required) {
+  const lid = "list-" + (++n);
+  return `<div data-automation-id="formField-${id}"><label for="${id}">${label}${required ? "*" : ""}</label>
+    <button type="button" id="${id}" aria-haspopup="listbox" aria-controls="${lid}" ${required ? 'aria-required="true"' : ""}
+      onclick="document.getElementById('${lid}').hidden=false">Select One</button>
+    <ul role="listbox" id="${lid}" hidden>${options.map((o) =>
+      `<li role="option" onclick="const b=document.getElementById('${id}'); b.textContent=this.textContent; this.parentElement.hidden=true; LOG.push('${id}=' + this.textContent)">${o}</li>`).join("")}</ul></div>`;
+}
+function text(id, label, required, type = "text") {
+  return `<div data-automation-id="formField-${id}"><label for="${id}">${label}${required ? "*" : ""}</label>
+    <input type="${type}" id="${id}" ${required ? 'aria-required="true"' : ""}></div>`;
+}
+function step(title, html) {
+  document.getElementById("main").innerHTML =
+    `<div data-automation-id="progressBar"><div data-automation-id="progressBarActiveStep"><label>${title}</label></div></div>
+     <h2>${title}</h2>` + html;
+}
+const STEPS = [
+  ["My Information", () => text("name--legalName--firstName", "First Name", true) + text("name--legalName--lastName", "Last Name", true)
+     + text("address--city", "City", true) + dropdown("address--countryRegion", "State", ["Alabama", "Georgia", "Texas"], true)
+     + text("address--postalCode", "Postal Code", true) + dropdown("phoneNumber--phoneType", "Phone Device Type", ["Mobile", "Home"], true)
+     + dropdown("phoneNumber--countryPhoneCode", "Country Phone Code", ["Canada (+1)", "United States of America (+1)"], true)
+     + text("phoneNumber--phoneNumber", "Phone Number", true) + text("phoneNumber--extension", "Phone Extension", false)
+     + dropdown("source--source", "How Did You Hear About Us?", ["LinkedIn", "Other"], true)],
+  ["My Experience", () => `<input type="file" data-automation-id="file-upload-input-ref" style="display:none">`
+     + text("linkedin", "LinkedIn", false)],
+  ["Application Questions", () => dropdown("q1", "Are you legally authorized to work in the United States?", ["Yes", "No"], true)
+     + dropdown("q2", "Will you now or in the future require sponsorship for employment visa status?", ["Yes", "No, I will not require sponsorship"], true)
+     + `<div data-automation-id="formField-q3"><label for="q3">What is your desired hourly rate?*</label><textarea id="q3" aria-required="true"></textarea></div>`
+     + dropdown("q4", "Have you previously worked for Acme?", ["Yes", "No"], true)],
+  ["Voluntary Disclosures", () => dropdown("gender", "Gender", ["Male", "Female", "Decline"], true) + text("vd-name", "Name", true)],
+  ["Section 5", () => `<p>Voluntary Self-Identification of Disability, Form CC-305</p>` + text("sig-name", "Your Name", true)],
+  ["Review", () => text("x-review", "Email", false)],
+];
+const snap = {};
+function record(title) {
+  const fields = [...document.querySelectorAll("#main input, #main textarea, #main button")].map((el) => ({
+    id: el.id || el.getAttribute("data-automation-id"), value: el.tagName === "BUTTON" ? el.textContent : el.type === "file" ? (el.files.length ? el.files[0].name : "") : el.value,
+    outline: el.style.outline.includes("59, 130, 246") ? "blue" : el.style.outline.includes("245, 158, 11") ? "orange" : "" }));
+  const p = document.getElementById('jobhunt-fill-panel');
+  fields.push({ panel: p && p.shadowRoot ? p.shadowRoot.querySelector('.p').textContent.slice(0, 700) : null });
+  snap[title] = fields;
+}
+let i = 0;
+step(STEPS[0][0], STEPS[0][1]());
+const s = document.createElement("script"); s.src = "workday.js"; document.body.append(s);
+s.onload = () => { const f = document.createElement("script"); f.src = "fill.js"; document.body.append(f); };
+// "You" check each step and click Next 2.5 s later (the test does this, never the helper).
+const advance = setInterval(() => {
+  record(STEPS[i][0]);
+  i += 1;
+  if (i >= STEPS.length) { clearInterval(advance); document.getElementById("result").textContent = JSON.stringify({ snap, log: LOG }); return; }
+  step(STEPS[i][0], STEPS[i][1]());
+}, 2500);
+</script></body></html>

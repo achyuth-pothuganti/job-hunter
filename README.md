@@ -227,6 +227,24 @@ demographic (EEO) questions, outlines what it filled in blue and required questi
 for you in orange, and refuses jobs below your ATS rule. After you submit, its *mark Applied*
 button records the date on your board.
 
+**Workday** applications (`myworkdayjobs.com`, `myworkdaysite.com`) are filled step by
+step. You pick *Apply Manually* (or *Autofill with Resume*) and sign in or create the
+Workday account yourself; Job Hunter never touches passwords. Then click the Job Hunter
+button once, and every step is filled as it appears:
+- **My Information**: name, address, phone, and Workday's own dropdowns such as State
+  ("GA" from your answers becomes "Georgia") and the country phone code.
+- **My Experience**: the tailored resume. If a resume is already uploaded, it isn't added
+  again; the panel asks you to check that it's the tailored one.
+- **Application Questions**: work authorization, sponsorship, rate and the rest of your
+  saved answers.
+
+Questions it has no answer for (phone type, "How did you hear about us?", "Have you worked
+here before?") are outlined orange for you. Voluntary Disclosures and Self Identify
+(demographic, veteran and disability questions, and the signature) are never filled, nor
+is anything on Review. It never clicks Next, Save and Continue or Submit: you check each
+step and click them yourself. A Workday application page is matched to the job on your
+board by its address (the posting's link plus `/apply/...`).
+
 Set up once: board → **Apply helper** → *Show the extension folder*; in Chrome open
 `chrome://extensions`, turn on Developer mode, *Load unpacked* that folder, and pin the button.
 Fill in your answers in the same window. Then: **Apply…** on a job → the site's Apply button →
@@ -402,3 +420,7 @@ which some parsers misread as years of experience.
 ```bash
 .venv/bin/python -m pytest -q && .venv/bin/ruff check src tests
 ```
+
+The Workday autofill also has a browser test: a made-up Workday-style page in headless
+Google Chrome, served from this Mac only. Run it with
+`JOBHUNT_BROWSER_TESTS=1 .venv/bin/python -m pytest -q tests/test_extension.py`.

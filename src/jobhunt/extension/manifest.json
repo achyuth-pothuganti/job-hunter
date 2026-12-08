@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Job Hunter: Fill application",
-  "version": "1.1",
-  "description": "Fills job applications from your Job Hunter board (also LinkedIn and Dice Easy Apply, step by step) and sends Dice, LinkedIn and Indeed searches to Explore. You click Next and Submit yourself.",
+  "version": "1.2",
+  "description": "Fills job applications from your Job Hunter board (also LinkedIn and Dice Easy Apply and Workday, step by step) and sends Dice, LinkedIn and Indeed searches to Explore. You click Next and Submit yourself.",
   "permissions": ["activeTab", "scripting"],
   "host_permissions": [
     "http://127.0.0.1/*",
@@ -13,6 +13,7 @@
     "*://*.lever.co/*",
     "*://*.ashbyhq.com/*",
     "*://*.myworkdayjobs.com/*",
+    "*://*.myworkdaysite.com/*",
     "*://*.workable.com/*",
     "*://*.icims.com/*",
     "*://*.smartrecruiters.com/*",

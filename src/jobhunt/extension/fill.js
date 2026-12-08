@@ -1,7 +1,8 @@
 // Job Hunter: fills the application form on this page (and only when you click the button).
 // It fills contact details, your saved answers and the tailored resume, highlights what it
 // filled, and never presses Next or Submit. Demographic (EEO) questions are always left to you.
-// In LinkedIn and Dice Easy Apply it fills each step as it appears; you click Next/Submit.
+// In LinkedIn and Dice Easy Apply, and in Workday applications (workday.js), it fills each
+// step as it appears; you click Next/Submit.
 // On a Dice, LinkedIn or Indeed results page it offers to send that search to Explore.
 // It never reads or stores passwords or cookies and never signs in for you.
 (() => {
@@ -38,7 +39,7 @@
   // [answer key, test on the field's description]; earlier rules win.
   const RULES = [
     ["email", (d, el) => el.type === "email" || /e-?mail/.test(d)],
-    ["phone", (d, el) => el.type === "tel" || /phone|mobile|cell/.test(d)],
+    ["phone", (d, el) => (el.type === "tel" || /phone|mobile|cell/.test(d)) && !/extension|country.?(phone.?)?code|device|phone.?type/.test(d)],
     ["first_name", (d) => /first.?name|given.?name|fname/.test(d)],
     ["last_name", (d) => /last.?name|surname|family.?name|lname/.test(d)],
     ["linkedin", (d) => /linked.?in/.test(d)],
@@ -97,11 +98,14 @@
   }
 
   // --- where the form is: an Easy Apply window, a dialog, or the page ---------------------
+  const WD = window.JobHuntWorkday;
+  const onWorkday = Boolean(WD && WD.isWorkday(host));
   const EASY_APPLY = ".jobs-easy-apply-modal, [data-test-modal-id='easy-apply-modal'], .jobs-easy-apply-content";
   function formRoot() {
     const li = [...document.querySelectorAll(EASY_APPLY)].find(visible);
     if (li) return { root: li, flow: "LinkedIn Easy Apply" };
     if (host.endsWith("dice.com") && /\/(job-applications|apply)\b/.test(path)) return { root: document.body, flow: "Dice Easy Apply" };
+    if (onWorkday) return { root: document.body, flow: "Workday" };
     const dlg = [...document.querySelectorAll("[role=dialog], dialog[open]")].find(
       (d) => visible(d) && d.querySelector("input:not([type=hidden]), select, textarea"));
     return { root: dlg || document.body, flow: "" };
@@ -112,7 +116,7 @@
   );
   const stepKey = (root, flow) => formFields(root, flow).map((el) => `${el.name}|${el.id}|${el.type}`).join(",");
 
-  function fillForm(data, root = document.body, flow = "") {
+  function fillForm(data, root = document.body, flow = "", { resumeDone = false } = {}) {
     const done = [];
     let resumeAttached = false;
     const fields = formFields(root, flow);
@@ -120,7 +124,7 @@
     const files = fields.filter((el) => el.type === "file");
     const resumeInput = files.find((el) => /resume|cv\b|curriculum/.test(describe(el)) && !/cover/.test(describe(el)))
       || files.find((el) => !/cover|photo|image|transcript/.test(describe(el)));
-    if (resumeInput && data.resume && resumeInput.files.length === 0) {
+    if (resumeInput && data.resume && resumeInput.files.length === 0 && !resumeDone) {
       try { resumeAttached = attachResume(resumeInput, data.resume); } catch { resumeAttached = false; }
       if (resumeAttached) { resumeInput.style.outline = BLUE; done.push("resume"); }
     }
@@ -193,6 +197,7 @@
     n.append(...kids.filter(Boolean));
     return n;
   };
+  const add = (parent, ...kids) => parent.append(...kids.filter(Boolean)); // skips empty items
   const ask = (msg) => new Promise((resolve) => chrome.runtime.sendMessage(msg, resolve));
 
   function jobPicker(data, onPick) {
@@ -209,17 +214,17 @@
     const { root, flow } = formRoot();
     const fieldCount = root.querySelectorAll("input:not([type=hidden]), textarea, select").length;
     if (!reply || !reply.ok) {
-      if (isTop) { const p = panel(); p.append(el("b", { className: "t", textContent: "Job Hunter" }), el("div", { className: "m bad", textContent: reply ? reply.error : "No answer from the extension." })); }
+      if (isTop) { const p = panel(); add(p, el("b", { className: "t", textContent: "Job Hunter" }), el("div", { className: "m bad", textContent: reply ? reply.error : "No answer from the extension." })); }
       return;
     }
     const data = reply.data;
-    if (fieldCount < 2) {
+    if (fieldCount < 2 && !(flow === "Workday" && isTop)) {
       // No form in this frame. The top page says so, unless a form inside a frame answers.
       if (!isTop) return;
       setTimeout(() => {
         if (window.__jobhuntFrameFilled) return;
         const p = panel();
-        p.append(el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
+        add(p, el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
           el("b", { className: "t", textContent: "Job Hunter" }),
           el("div", { className: "m", textContent: "No application form on this page yet. Click the site's Apply button first, then click the Job Hunter button again." }));
       }, 1500);
@@ -228,19 +233,24 @@
     if (!isTop) window.top.postMessage({ jobhunt: "filled" }, "*");
     const p = panel();
     const close = el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() });
-    p.append(close, el("b", { className: "t", textContent: "Job Hunter" }));
+    add(p, close, el("b", { className: "t", textContent: "Job Hunter" }));
     if (data.needs_pick || !data.job) {
-      p.append(el("div", { className: "m", textContent: "Which job is this application for?" }), jobPicker(data, run));
+      add(p, el("div", { className: "m", textContent: "Which job is this application for?" }), jobPicker(data, run));
       return;
     }
-    p.append(el("div", { className: "m", textContent: data.job.label }));
+    add(p, el("div", { className: "m", textContent: data.job.label }));
     if (data.blocked) {
-      p.append(el("div", { className: "m bad", textContent: `Not filled: ${data.blocked}` }), jobPicker(data, run));
+      add(p, el("div", { className: "m bad", textContent: `Not filled: ${data.blocked}` }), jobPicker(data, run));
+      return;
+    }
+    if (flow === "Workday") {
+      if (!isTop) return;
+      workdayRun(data, p);
       return;
     }
     const r = fillForm(data, root, flow);
     const stepLine = el("div", { className: "m ok", textContent: flow ? `${flow}: this step is filled. Check it, then click Next (or Review / Submit) yourself; the next step is filled when it appears.` : "" });
-    p.append(
+    add(p, 
       flow ? stepLine : null,
       el("div", { className: "m ok", textContent: `Filled ${r.count} field${r.count === 1 ? "" : "s"} (outlined blue).` }),
       el("div", { className: r.resumeAttached ? "m ok" : "m warn", textContent: r.resumeAttached
@@ -250,6 +260,11 @@
       r.open ? el("div", { className: "m warn", textContent: `${r.open} required question${r.open === 1 ? "" : "s"} still empty (outlined orange): answer ${r.open === 1 ? "it" : "them"} yourself.` }) : null,
       el("div", { className: "m", textContent: "Check every field, then press the site's Submit button yourself. Demographic questions are always left to you." }),
     );
+    markButtons(p, data);
+    if (flow) watchSteps(root, flow, data, stepLine);
+  }
+
+  function markButtons(p, data) {
     const mark = el("button", { className: "pri", textContent: "I submitted it: mark Applied" });
     mark.addEventListener("click", async () => {
       mark.disabled = true;
@@ -257,8 +272,21 @@
       mark.replaceWith(el("div", { className: res && res.ok ? "m ok" : "m bad", textContent: res && res.ok ? `Marked #${data.job.id} applied on your board ✓` : `Couldn't mark it: ${res ? res.error : "no answer"}` }));
     });
     const again = el("button", { textContent: "Fill again", onclick: () => run(data.job.id) });
-    p.append(mark, again, el("div", { className: "m", textContent: "Wrong job?" }), jobPicker(data, run));
-    if (flow) watchSteps(root, flow, data, stepLine);
+    add(p, mark, again, el("div", { className: "m", textContent: "Wrong job?" }), jobPicker(data, run));
+  }
+
+  // Calls onChange (debounced) when the page changes, for up to 20 minutes or until the next
+  // click on the Job Hunter button. onChange returns false to stop watching.
+  function watch(target, onChange) {
+    let timer = null;
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (onChange() === false) stop(); }, 700);
+    });
+    const stop = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(giveUp); window.__jobhuntStop = null; };
+    const giveUp = setTimeout(stop, 20 * 60 * 1000);
+    observer.observe(target, { childList: true, subtree: true });
+    window.__jobhuntStop = stop;
   }
 
   // Easy Apply shows one step at a time. When the fields change (you clicked Next), fill the
@@ -266,30 +294,81 @@
   function watchSteps(root, flow, data, line) {
     let last = stepKey(root, flow);
     let step = 1;
-    let timer = null;
-    const observer = new MutationObserver(() => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!root.isConnected || (root !== document.body && !visible(root))) {
-          line.textContent = `${flow} closed. If you submitted it, click “I submitted it” below.`;
-          stop();
-          return;
-        }
-        const key = stepKey(root, flow);
-        if (key === last) return;
-        last = key;
-        step += 1;
-        const r = fillForm(data, root, flow);
-        line.textContent = `Step ${step}: filled ${r.count} field${r.count === 1 ? "" : "s"}`
-          + (r.resumeAttached ? ", resume attached" : "")
-          + (r.open ? `; ${r.open} required question${r.open === 1 ? "" : "s"} for you (orange)` : "")
-          + ". Check it, then click Next or Submit yourself.";
-      }, 700);
+    watch(root === document.body ? document.body : root.parentElement || root, () => {
+      if (!root.isConnected || (root !== document.body && !visible(root))) {
+        line.textContent = `${flow} closed. If you submitted it, click “I submitted it” below.`;
+        return false;
+      }
+      const key = stepKey(root, flow);
+      if (key === last) return true;
+      last = key;
+      step += 1;
+      const r = fillForm(data, root, flow);
+      line.textContent = `Step ${step}: filled ${r.count} field${r.count === 1 ? "" : "s"}`
+        + (r.resumeAttached ? ", resume attached" : "")
+        + (r.open ? `; ${r.open} required question${r.open === 1 ? "" : "s"} for you (orange)` : "")
+        + ". Check it, then click Next or Submit yourself.";
+      return true;
     });
-    const stop = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(giveUp); window.__jobhuntStop = null; };
-    const giveUp = setTimeout(stop, 20 * 60 * 1000);
-    observer.observe(root === document.body ? document.body : root.parentElement || root, { childList: true, subtree: true });
-    window.__jobhuntStop = stop;
+  }
+
+  // --- Workday: one step at a time, its own dropdowns (workday.js) ------------------------
+  const WORKDAY_SAY = {
+    start: "Pick how to apply yourself (Apply Manually, or Autofill with Resume). Job Hunter fills each step once the form appears.",
+    signin: "Sign in or create your Workday account yourself: Job Hunter never touches passwords. It fills each step once the form appears.",
+    eeo: "Left to you on purpose: demographic, veteran and disability questions, and any signature. Answer them, then click Next yourself.",
+    review: "Check every answer, then click Submit yourself. Afterwards, click “I submitted it” below.",
+    none: "Waiting for the application form. It is filled step by step as it appears.",
+  };
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  async function workdayStep(data) {
+    const at = WD.where();
+    if (WORKDAY_SAY[at.kind]) return { cls: at.kind === "review" || at.kind === "eeo" ? "m warn" : "m", text: `${at.title}: ${WORKDAY_SAY[at.kind]}` };
+    const already = WD.resumeUploaded();
+    const r = fillForm(data, document.body, "Workday", { resumeDone: already });
+    const dd = await WD.fillDropdowns(document.body, { describe, rules: RULES, valueFor, skip: SKIP, data, blue: BLUE, orange: ORANGE });
+    const count = r.count + dd.done.length;
+    const open = r.open + dd.open;
+    let text = `${at.title}: filled ${plural(count, "field")} (blue)`;
+    if (r.resumeAttached) text += `, resume attached (${data.resume.name})`;
+    else if (already && r.hasResumeInput) text += `; a resume is already uploaded: make sure it is ${data.resume.name}`;
+    else if (r.hasResumeInput) text += `; attach ${data.resume.name} yourself`;
+    if (open) text += `; ${plural(open, "required question")} for you (orange)`;
+    return { cls: open ? "m warn" : "m ok", text: `${text}. Check it, then click Next (Save and Continue) yourself.` };
+  }
+
+  function workdayRun(data, p) {
+    const line = el("div", { className: "m", textContent: "Reading this Workday step…" });
+    add(p, line, el("div", { className: "m", textContent: "Workday: each step is filled as it appears. You check it and click Next, and at the end Submit, yourself. Voluntary Disclosures and Self Identify are always left to you." }));
+    markButtons(p, data);
+    const key = () => {
+      const at = WD.where();
+      const lists = [...document.querySelectorAll("button[aria-haspopup=listbox]")].filter(visible).map((b) => b.id).join(",");
+      return `${at.kind}|${at.title}|${stepKey(document.body, "Workday")}|${lists}`;
+    };
+    let last = "";
+    let busy = false;
+    const step = async () => {
+      busy = true;
+      try {
+        last = key();
+        const r = await workdayStep(data);
+        line.className = r.cls;
+        line.textContent = r.text;
+      } catch (err) {
+        line.className = "m bad";
+        line.textContent = `Couldn't fill this step: ${err.message}`;
+      } finally {
+        last = key(); // what filling opened or revealed doesn't count as a new step
+        busy = false;
+      }
+    };
+    step();
+    watch(document.body, () => {
+      if (!busy && key() !== last) step();
+      return true;
+    });
   }
 
   // --- results pages: send your search to Explore ------------------------------------------
@@ -330,7 +409,7 @@
     const p = panel();
     const items = cardsOn(page);
     const query = new URLSearchParams(location.search).get(page.query) || "";
-    p.append(el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
+    add(p, el("button", { className: "x", textContent: "×", onclick: () => p.getRootNode().host.remove() }),
       el("b", { className: "t", textContent: "Job Hunter" }),
       el("div", { className: "m", textContent: items.length
         ? `${items.length} job${items.length === 1 ? "" : "s"} on this ${page.site} results page${query ? ` (“${query}”)` : ""}.`
@@ -344,7 +423,7 @@
         ? `Sent to Explore: ${res.data.new} new, ${res.data.known} already there${res.data.hidden ? `, ${res.data.hidden} hidden by your rules` : ""}. Nothing is scored until you add it.`
         : `Couldn't send it: ${res ? res.error : "no answer"}` }));
     });
-    p.append(send, el("div", { className: "m", textContent: "Only the jobs listed here are sent (title, company, place, pay, link). For more, go to the next page and click again. To apply with Easy Apply, open a job, click Easy Apply, then this button." }));
+    add(p, send, el("div", { className: "m", textContent: "Only the jobs listed here are sent (title, company, place, pay, link). For more, go to the next page and click again. To apply with Easy Apply, open a job, click Easy Apply, then this button." }));
   }
 
   if (isTop && !window.__jobhuntListening) {

@@ -95,25 +95,34 @@ def _ids(url: str) -> set[str]:
     return {m.lower() for m in _IDS.findall(url or "")}
 
 
+_LOCALE = re.compile(r"^/[a-z]{2}-[A-Z]{2}(?=/)")
+_APPLY_TAIL = re.compile(r"/apply(/.*)?$")
+
+
+def _page_key(url: str) -> tuple[str, str]:
+    """(host, path) the way a job's own page and its application compare. On Workday the
+    application is the posting's address plus /apply/..., sometimes with a language in
+    front (/en-US/Careers/job/.../apply/applyManually)."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    path = parts.path.rstrip("/")
+    if re.search(r"(^|\.)(myworkdayjobs|myworkdaysite)\.com$", host):
+        path = _APPLY_TAIL.sub("", _LOCALE.sub("", path)).rstrip("/")
+    return host, path
+
+
 def match_job(jobs: list[Job], urls: list[str]) -> Job | None:
     """The job whose posting this application page belongs to: same link, or the same job
     id in the address (Dice's apply pages reuse the job-detail id)."""
-    wanted = [u for u in urls if u]
+    wanted = [_page_key(u) for u in urls if u]
     for job in jobs:
-        links = [job.url, job.url_direct or ""]
-        for u in wanted:
-            here = urlsplit(u)
-            for link in links:
-                there = urlsplit(link)
-                if (
-                    link
-                    and here.netloc == there.netloc
-                    and here.path.rstrip("/") == there.path.rstrip("/")
-                ):
-                    return job
+        links = [_page_key(x) for x in (job.url, job.url_direct or "") if x]
+        if any(here == there for here in wanted for there in links):
+            return job
+    raw = [u for u in urls if u]
     for job in jobs:
         ids = _ids(job.url) | _ids(job.url_direct or "")
-        if ids and any(ids & _ids(u) for u in wanted):
+        if ids and any(ids & _ids(u) for u in raw):
             return job
     return None
 
